@@ -41,6 +41,18 @@ let
       src = pkgs.${locked.nurl.fetcher} locked.nurl.args;
       location = grammar.source.subpath or null;
 
+      # glibc 2.44 exposes a function-like bsearch macro in C23 mode.
+      postPatch =
+        lib.optionalString
+          (
+            stdenv.hostPlatform.libc == "glibc"
+            && grammar.source.rev == "72a08a496a23212f23802490ef6f4700d68cfd0e"
+          )
+          ''
+            substituteInPlace src/bsearch.c \
+              --replace-fail 'void *bsearch(' 'void *(bsearch)('
+          '';
+
       # Use the commit as the package version and read parser metadata at build time.
       configurePhase = ''
         runHook preConfigure
