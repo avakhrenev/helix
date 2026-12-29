@@ -16,7 +16,7 @@ use helix_core::{
     syntax::config::{LanguageServerFeature, RootMarkers},
     ChangeSet, Rope,
 };
-use helix_loader::VERSION_AND_GIT_HASH;
+use helix_loader::version;
 use helix_stdx::path;
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -782,7 +782,7 @@ impl Client {
             trace: None,
             client_info: Some(lsp::ClientInfo {
                 name: String::from("helix"),
-                version: Some(String::from(VERSION_AND_GIT_HASH)),
+                version: Some(version().to_owned()),
             }),
             locale: None, // TODO
             work_done_progress_params: lsp::WorkDoneProgressParams::default(),

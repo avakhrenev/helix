@@ -29,6 +29,9 @@
           ];
         }
       );
+      msrvFor = lib.mapAttrs (
+        _: pkgs: pkgs.pkgsBuildHost.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml
+      ) pkgsFor;
       gitRev = self.rev or self.dirtyRev or null;
     in
     {
@@ -40,32 +43,14 @@
 
           The build inputs can be overridden with the following:
 
-          packages.${system}.default.override { rustPlatform = newPlatform; };
-
-          Overriding a derivation attribute can be done as well:
-
-          packages.${system}.default.overrideAttrs { buildType = "debug"; };
+          packages.${system}.default.override { rustToolchain = toolchain; };
         */
         default = self.packages.${system}.helix;
       });
-      checks = lib.mapAttrs (
-        system: pkgs:
-        let
-          # Get Helix's MSRV toolchain to build with by default.
-          msrvToolchain = pkgs.pkgsBuildHost.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-          msrvPlatform = pkgs.makeRustPlatform {
-            cargo = msrvToolchain;
-            rustc = msrvToolchain;
-          };
-        in
-        {
-          helix = self.packages.${system}.helix.override {
-            rustPlatform = msrvPlatform;
-          };
-        }
-      ) pkgsFor;
+      checks = lib.mapAttrs (system: rustToolchain: {
+        helix = self.packages.${system}.helix.override { inherit rustToolchain; };
+      }) msrvFor;
 
-      # Devshell behavior is preserved.
       devShells = lib.mapAttrs (system: pkgs: {
         default =
           let
@@ -73,14 +58,12 @@
             platformRustFlagsEnv = lib.optionalString pkgs.stdenv.hostPlatform.isLinux "-Clink-arg=-Wl,--no-rosegment";
           in
           pkgs.mkShell {
-            inputsFrom = [
-              (self.checks.${system}.helix.override {
-                includeGrammarIf = _: false;
-              }).unwrapped
-            ];
             nativeBuildInputs =
               with pkgs;
               [
+                msrvFor.${system}
+                crate2nix
+                git
                 lld
                 cargo-flamegraph
                 rust-bin.nightly.latest.rust-analyzer
@@ -97,7 +80,10 @@
 
       overlays = {
         helix = final: prev: {
-          helix = final.callPackage ./default.nix { inherit gitRev; };
+          helix = final.callPackage ./default.nix {
+            inherit gitRev;
+            rustPlatform = null;
+          };
         };
 
         default = self.overlays.helix;

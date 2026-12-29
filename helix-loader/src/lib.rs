@@ -9,6 +9,17 @@ use std::path::{Path, PathBuf};
 
 pub const VERSION_AND_GIT_HASH: &str = env!("VERSION_AND_GIT_HASH");
 
+pub fn version() -> &'static str {
+    static PACKAGED_VERSION: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+        option_env!("HELIX_NIX_BUILD")?;
+        let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+        let revision = std::fs::read_to_string(exe.with_file_name(".helix-revision")).ok()?;
+        let revision = revision.trim();
+        (!revision.is_empty()).then(|| format!("{VERSION_AND_GIT_HASH} ({revision})"))
+    });
+    PACKAGED_VERSION.as_deref().unwrap_or(VERSION_AND_GIT_HASH)
+}
+
 static RUNTIME_DIRS: std::sync::LazyLock<Vec<PathBuf>> =
     std::sync::LazyLock::new(prioritize_runtime_dirs);
 

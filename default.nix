@@ -23,44 +23,25 @@
 # ```
 {
   lib,
-  rustPlatform,
+  pkgs,
+  rustToolchain ? null,
+  rustPlatform ? null,
   callPackage,
   runCommand,
   installShellFiles,
-  git,
   formats,
   gitRev ? null,
   grammarOverlays ? [ ],
   includeGrammarIf ? _: true,
 }:
 let
-  fs = lib.fileset;
-  readTOML = f: with builtins; fromTOML (readFile f);
-  cargoTOML = readTOML ./helix-term/Cargo.toml;
-  wsTOML = readTOML ./Cargo.toml;
-
-  src = fs.difference (fs.gitTracked ./.) (
-    fs.unions [
-      ./.envrc
-      ./rustfmt.toml
-      ./screenshot.png
-      ./book
-      ./docs
-      ./runtime
-      ./flake.lock
-      ./languages.toml
-      ./grammars.json
-      ./contrib/update-grammars.py
-      (fs.fileFilter (file: lib.strings.hasInfix ".git" file.name) ./.)
-      (fs.fileFilter (file: file.hasExt "svg") ./.)
-      (fs.fileFilter (file: file.hasExt "md") ./.)
-      (fs.fileFilter (file: file.hasExt "nix") ./.)
-    ]
-  );
+  cargoTOML = lib.importTOML ./helix-term/Cargo.toml;
+  wsTOML = lib.importTOML ./Cargo.toml;
+  version = wsTOML.workspace.package.version;
 
   # Remove the grammars built in `grammars.nix` from the languages.toml during
   # the build. Anything else is kept in for the user to build with `hx -g`
-  languages_all = readTOML ./languages.toml;
+  languages_all = lib.importTOML ./languages.toml;
   languages_min = (formats.toml { }).generate "helix-languages.toml" (
     (builtins.removeAttrs languages_all [ "grammar" ])
     // {
@@ -84,59 +65,115 @@ let
     ln -vs ${grammars} $out/grammars
   '';
 
-  # Creates an 'unwrapped' helix without references to the grammars
-  helix-unwrapped = rustPlatform.buildRustPackage (self: {
-    pname = "helix-unwrapped";
-    version = wsTOML.workspace.package.version;
-    src = fs.toSource {
-      root = ./.;
-      fileset = src;
+  crateOverrides = {
+    helix-loader = _: {
+      HELIX_NIX_BUILD = "1";
+      postPatch = ''
+        cp ${languages_min} ../languages.toml
+      '';
     };
-
-    cargoLock = {
-      lockFile = ./Cargo.lock;
-      # This is not allowed in nixpkgs but is very convenient here: it allows us to
-      # avoid specifying `outputHashes` here for any git dependencies we might take
-      # on temporarily.
-      allowBuiltinFetchGit = true;
+    helix-view = _: {
+      postPatch = ''
+        cp ${./theme.toml} ../theme.toml
+        cp ${./base16_theme.toml} ../base16_theme.toml
+      '';
     };
-
-    postPatch = ''
-      cp -v ${languages_min} languages.toml
-    '';
-
-    nativeBuildInputs = [
-      installShellFiles
-      git
-    ];
-
-    buildType = "release";
-
-    # Helix attempts to reach out to the network and get the grammars. Nix doesn't allow this.
-    HELIX_DISABLE_AUTO_GRAMMAR_BUILD = "1";
-    # So Helix knows what rev it is.
-    HELIX_NIX_BUILD_REV = gitRev;
-
-    doCheck = false;
-    strictDeps = true;
-
-    # Get all the application stuff in the output directory.
-    postInstall = ''
-      mkdir -p $out/lib
-      installShellCompletion ${./contrib/completion}/hx.{bash,fish,zsh}
-      mkdir -p $out/share/{applications,icons/hicolor/{256x256,scalable}/apps}
-      cp ${./contrib/Helix.desktop} $out/share/applications/Helix.desktop
-      cp ${./logo.svg} $out/share/icons/hicolor/scalable/apps/helix.svg
-      cp ${./contrib/helix.png} $out/share/icons/hicolor/256x256/apps/helix.png
-    '';
-
-    meta = {
-      inherit (wsTOML.workspace.package) homepage;
+    helix-term = _: {
       inherit (cargoTOML.package) description;
-      mainProgram = cargoTOML.package.default-run;
-      license = lib.licenses.mpl20;
+      HELIX_DISABLE_AUTO_GRAMMAR_BUILD = "1";
+      # Match Cargo's release codegen parallelism for the executable crate.
+      codegenUnits = 16;
+      extraRustcOpts = [ "-C lto=thin" ];
+      postPatch = lib.optionalString pkgs.stdenv.hostPlatform.isWindows ''
+        mkdir -p ../contrib
+        cp ${./contrib/helix-256p.ico} ../contrib/helix-256p.ico
+      '';
     };
-  });
+    tokio = _: {
+      extraRustcOpts = [
+        "--cfg"
+        "tokio_unstable"
+      ];
+    };
+  };
+
+  workspaceCrateRoots = lib.listToAttrs (
+    map (
+      member:
+      let
+        root = ./. + "/${member}";
+        manifest = lib.importTOML (root + "/Cargo.toml");
+      in
+      lib.nameValuePair manifest.package.name root
+    ) wsTOML.workspace.members
+  );
+
+  # Regenerate Cargo.nix with crate2nix generate after changing the Cargo graph.
+  cargoGraph = import ./Cargo.nix {
+    inherit pkgs;
+    buildRustCrateForPkgs =
+      cratePkgs:
+      if rustToolchain != null then
+        cratePkgs.buildRustCrate.override {
+          rustc = rustToolchain;
+          cargo = rustToolchain;
+        }
+      else if rustPlatform != null then
+        cratePkgs.buildRustCrate.override {
+          inherit (rustPlatform.rust) rustc cargo;
+        }
+      else
+        cratePkgs.buildRustCrate;
+    defaultCrateOverrides =
+      pkgs.defaultCrateOverrides
+      // crateOverrides
+      // lib.mapAttrs (
+        name: root: crate:
+        let
+          fs = lib.fileset;
+        in
+        (crateOverrides.${name} or (_: { })) crate
+        // {
+          # The package build compiles libraries and binaries. Build inputs
+          # outside a crate's src directory can be added in its override.
+          src = fs.toSource {
+            inherit root;
+            fileset = fs.unions [
+              (root + "/Cargo.toml")
+              (root + "/src")
+              (fs.maybeMissing (root + "/build.rs"))
+            ];
+          };
+        }
+      ) workspaceCrateRoots;
+  };
+  helix-bin = cargoGraph.workspaceMembers.helix-term.build;
+  executable = "${cargoTOML.package.default-run}${pkgs.stdenv.hostPlatform.extensions.executable}";
+  revision = if gitRev == null then "" else lib.substring 0 8 gitRev;
+  helix-unwrapped =
+    runCommand "helix-unwrapped-${version}"
+      {
+        inherit version;
+        nativeBuildInputs = [ installShellFiles ];
+        passthru.binary = helix-bin;
+
+        meta = {
+          inherit (wsTOML.workspace.package) homepage;
+          inherit (cargoTOML.package) description;
+          mainProgram = cargoTOML.package.default-run;
+          license = lib.licenses.mpl20;
+        };
+      }
+      ''
+        mkdir -p $out/bin $out/lib
+        cp ${helix-bin}/bin/${executable} $out/bin/
+        printf '%s\n' ${lib.escapeShellArg revision} > $out/bin/.helix-revision
+        installShellCompletion ${./contrib/completion}/hx.{bash,fish,zsh}
+        mkdir -p $out/share/{applications,icons/hicolor/{256x256,scalable}/apps}
+        cp ${./contrib/Helix.desktop} $out/share/applications/Helix.desktop
+        cp ${./logo.svg} $out/share/icons/hicolor/scalable/apps/helix.svg
+        cp ${./contrib/helix.png} $out/share/icons/hicolor/256x256/apps/helix.png
+      '';
 in
 # Helix falls back to the `runtime` directory next to its executable, so put the
 # runtime there instead of setting `HELIX_RUNTIME`, which would override the
@@ -155,6 +192,7 @@ runCommand "helix-${helix-unwrapped.version}"
     chmod -R u+w $out
     mkdir -p $out/libexec/helix
     ln -s ${runtimeDir} $out/libexec/helix/runtime
+    mv "$out/bin/.helix-revision" "$out/libexec/helix/"
     for f in $out/bin/*; do
       mv "$f" $out/libexec/helix/
       ln -s "../libexec/helix/$(basename "$f")" "$f"
