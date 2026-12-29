@@ -928,6 +928,34 @@ impl EditorView {
         }
     }
 
+    pub(crate) fn execute_command(
+        &mut self,
+        command: &commands::MappableCommand,
+        cxt: &mut commands::Context,
+    ) {
+        let last_mode = cxt.editor.mode();
+        command.execute(cxt);
+        helix_event::dispatch(PostCommand { command, cx: cxt });
+
+        let current_mode = cxt.editor.mode();
+        if current_mode != last_mode {
+            helix_event::dispatch(OnModeSwitch {
+                old_mode: last_mode,
+                new_mode: current_mode,
+                cx: cxt,
+            });
+
+            // HAXX: if we just entered insert mode from normal, clear key buf
+            // and record the command that got us into this mode.
+            if current_mode == Mode::Insert {
+                // how we entered insert mode is important, and we should track that so
+                // we can repeat the side effect.
+                self.last_insert.0 = command.clone();
+                self.last_insert.1.clear();
+            }
+        }
+    }
+
     /// Handle events by looking them up in `self.keymaps`. Returns None
     /// if event was handled (a command was executed or a subkeymap was
     /// activated). Only KeymapResult::{NotFound, Cancelled} is returned
@@ -938,44 +966,18 @@ impl EditorView {
         cxt: &mut commands::Context,
         event: KeyEvent,
     ) -> Option<KeymapResult> {
-        let mut last_mode = mode;
         self.pseudo_pending.extend(self.keymaps.pending());
         let key_result = self.keymaps.get(mode, event);
         cxt.editor.autoinfo = self.keymaps.sticky().map(|node| node.infobox());
 
-        let mut execute_command = |command: &commands::MappableCommand| {
-            command.execute(cxt);
-            helix_event::dispatch(PostCommand { command, cx: cxt });
-
-            let current_mode = cxt.editor.mode();
-            if current_mode != last_mode {
-                helix_event::dispatch(OnModeSwitch {
-                    old_mode: last_mode,
-                    new_mode: current_mode,
-                    cx: cxt,
-                });
-
-                // HAXX: if we just entered insert mode from normal, clear key buf
-                // and record the command that got us into this mode.
-                if current_mode == Mode::Insert {
-                    // how we entered insert mode is important, and we should track that so
-                    // we can repeat the side effect.
-                    self.last_insert.0 = command.clone();
-                    self.last_insert.1.clear();
-                }
-            }
-
-            last_mode = current_mode;
-        };
-
         match &key_result {
             KeymapResult::Matched(command) => {
-                execute_command(command);
+                self.execute_command(command, cxt);
             }
             KeymapResult::Pending(node) => cxt.editor.autoinfo = Some(node.infobox()),
             KeymapResult::MatchedSequence(commands) => {
                 for command in commands {
-                    execute_command(command);
+                    self.execute_command(command, cxt);
                 }
             }
             KeymapResult::NotFound | KeymapResult::Cancelled(_) => return Some(key_result),
@@ -1434,6 +1436,14 @@ impl EditorView {
             _ => EventResult::Ignored(None),
         }
     }
+    pub(crate) fn set_on_next_key(
+        &mut self,
+        on_next_key: Option<(OnKeyCallback, OnKeyCallbackKind)>,
+    ) {
+        self.on_next_key = on_next_key;
+        self.pseudo_pending.clear();
+    }
+
     fn on_next_key(
         &mut self,
         kind: OnKeyCallbackKind,

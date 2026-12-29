@@ -311,6 +311,30 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         O: IntoIterator<Item = T>,
         F: Fn(&mut Context, &T, Action) + 'static,
     {
+        Self::new_with_callback(
+            columns,
+            primary_column,
+            options,
+            editor_data,
+            move |cx, item, action| {
+                callback_fn(cx, item, action);
+                None
+            },
+        )
+    }
+
+    pub fn new_with_callback<C, O, F>(
+        columns: C,
+        primary_column: usize,
+        options: O,
+        editor_data: D,
+        callback_fn: F,
+    ) -> Self
+    where
+        C: IntoIterator<Item = Column<T, D>>,
+        O: IntoIterator<Item = T>,
+        F: Fn(&mut Context, &T, Action) -> Option<compositor::Callback> + 'static,
+    {
         let columns: Arc<[_]> = columns.into_iter().collect();
         let matcher_columns = columns
             .iter()
@@ -349,7 +373,10 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             primary_column,
             injector.editor_data,
             injector.picker_version,
-            callback_fn,
+            move |cx, item, action| {
+                callback_fn(cx, item, action);
+                None
+            },
         )
     }
 
@@ -359,7 +386,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         default_column: usize,
         editor_data: Arc<D>,
         version: Arc<AtomicUsize>,
-        callback_fn: impl Fn(&mut Context, &T, Action) + 'static,
+        callback_fn: impl Fn(&mut Context, &T, Action) -> Option<compositor::Callback> + 'static,
     ) -> Self {
         assert!(!columns.is_empty());
 
@@ -1077,14 +1104,17 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
             _ => return EventResult::Ignored(None),
         };
 
-        let close_fn = |picker: &mut Self| {
+        let close_fn = |picker: &mut Self, after_close: Option<compositor::Callback>| {
             // if the picker is very large don't store it as last_picker to avoid
             // excessive memory consumption
             let callback: compositor::Callback =
                 if picker.matcher.snapshot().item_count() > 1_000_000 {
-                    Box::new(|compositor: &mut Compositor, _ctx| {
+                    Box::new(move |compositor: &mut Compositor, ctx| {
                         // remove the layer
                         compositor.pop();
+                        if let Some(after_close) = after_close {
+                            after_close(compositor, ctx);
+                        }
                     })
                 } else {
                     // stop streaming in new items in the background, really we should
@@ -1092,9 +1122,12 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                     // reopened instead (like for an FS crawl) that would also remove the
                     // need for the special case above but that is pretty tricky
                     picker.version.fetch_add(1, atomic::Ordering::Relaxed);
-                    Box::new(|compositor: &mut Compositor, _ctx| {
+                    Box::new(move |compositor: &mut Compositor, ctx| {
                         // remove the layer
                         compositor.last_picker = compositor.pop();
+                        if let Some(after_close) = after_close {
+                            after_close(compositor, ctx);
+                        }
                     })
                 };
             EventResult::Consumed(Some(callback))
@@ -1119,10 +1152,14 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
             key!(End) => {
                 self.to_end();
             }
-            key!(Esc) | ctrl!('c') => return close_fn(self),
+            key!(Esc) | ctrl!('c') => return close_fn(self, None),
             alt!(Enter) => {
                 if let Some(option) = self.selection() {
-                    (self.callback_fn)(ctx, option, self.default_action);
+                    return EventResult::Consumed((self.callback_fn)(
+                        ctx,
+                        option,
+                        self.default_action,
+                    ));
                 }
             }
             key!(Enter) => {
@@ -1145,9 +1182,9 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                     // Inserting from the history register is a paste.
                     self.handle_prompt_change(true);
                 } else {
-                    if let Some(option) = self.selection() {
-                        (self.callback_fn)(ctx, option, self.default_action);
-                    }
+                    let callback = self
+                        .selection()
+                        .and_then(|option| (self.callback_fn)(ctx, option, self.default_action));
                     if let Some(history_register) = self.prompt.history_register() {
                         if let Err(err) = ctx
                             .editor
@@ -1157,20 +1194,20 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                             ctx.editor.set_error(err.to_string());
                         }
                     }
-                    return close_fn(self);
+                    return close_fn(self, callback);
                 }
             }
             ctrl!('s') => {
-                if let Some(option) = self.selection() {
-                    (self.callback_fn)(ctx, option, Action::HorizontalSplit);
-                }
-                return close_fn(self);
+                let callback = self
+                    .selection()
+                    .and_then(|option| (self.callback_fn)(ctx, option, Action::HorizontalSplit));
+                return close_fn(self, callback);
             }
             ctrl!('v') => {
-                if let Some(option) = self.selection() {
-                    (self.callback_fn)(ctx, option, Action::VerticalSplit);
-                }
-                return close_fn(self);
+                let callback = self
+                    .selection()
+                    .and_then(|option| (self.callback_fn)(ctx, option, Action::VerticalSplit));
+                return close_fn(self, callback);
             }
             ctrl!('t') => {
                 self.toggle_preview();
@@ -1210,4 +1247,4 @@ impl<T: 'static + Send + Sync, D> Drop for Picker<T, D> {
     }
 }
 
-type PickerCallback<T> = Box<dyn Fn(&mut Context, &T, Action)>;
+type PickerCallback<T> = Box<dyn Fn(&mut Context, &T, Action) -> Option<compositor::Callback>>;

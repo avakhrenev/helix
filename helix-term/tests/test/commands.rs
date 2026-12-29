@@ -1095,3 +1095,88 @@ async fn test_reflow_selections_in_one_paragraph() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_palette_copy_between_registers() -> anyhow::Result<()> {
+    // <https://github.com/helix-editor/helix/issues/13097>
+    let file = tempfile::NamedTempFile::new()?;
+    let mut app = helpers::AppBuilder::new()
+        .with_file(file.path(), None)
+        .build()?;
+
+    test_key_sequences(
+        &mut app,
+        vec![
+            (
+                Some("ifoo<ret>bar<esc>ggvw\"ay<space>?^copy_between_registers$"),
+                None,
+            ),
+            (
+                Some("<ret>ab"),
+                Some(&|app| {
+                    let values: Vec<_> = app
+                        .editor
+                        .registers
+                        .read('b', &app.editor)
+                        .expect("register b should be populated")
+                        .collect();
+                    assert_eq!(values, vec!["foo"]);
+                }),
+            ),
+            (Some("<space>?^copy_between_registers$"), None),
+            (
+                Some("<ret>%c"),
+                Some(&|app| {
+                    assert_eq!(app.editor.mode(), helix_view::document::Mode::Normal);
+                    let expected: Vec<_> = app
+                        .editor
+                        .registers
+                        .read('%', &app.editor)
+                        .expect("register % should be populated")
+                        .collect();
+                    let actual: Vec<_> = app
+                        .editor
+                        .registers
+                        .read('c', &app.editor)
+                        .expect("register c should be populated")
+                        .collect();
+                    assert_eq!(actual, expected);
+                    let (view, doc) = helix_view::current_ref!(app.editor);
+                    assert_ne!(
+                        doc.selection(view.id).primary().fragment(doc.text().slice(..)),
+                        "foo\nbar\n"
+                    );
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+
+    let _ = file.close();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_palette_push_layer() -> anyhow::Result<()> {
+    let mut app = helpers::AppBuilder::new().build()?;
+
+    test_key_sequences(
+        &mut app,
+        vec![
+            (Some("ifoo bar baz<esc>gg<space>?^search$"), None),
+            (
+                Some("<ret>baz<ret>"),
+                Some(&|app| {
+                    let (view, doc) = helix_view::current_ref!(app.editor);
+                    let sel = doc.selection(view.id).primary();
+                    assert_eq!(sel.fragment(doc.text().slice(..)), "baz");
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+
+    Ok(())
+}

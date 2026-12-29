@@ -3635,32 +3635,53 @@ pub fn command_palette(cx: &mut Context) {
                 ui::PickerColumn::new("doc", |item: &MappableCommand, _| item.doc().into()),
             ];
 
-            let picker = Picker::new(columns, 0, commands, keymap, move |cx, command, _action| {
-                let mut ctx = Context {
-                    register,
-                    count,
-                    editor: cx.editor,
-                    callback: Vec::new(),
-                    on_next_key_callback: None,
-                    jobs: cx.jobs,
-                };
-                let focus = view!(ctx.editor).id;
+            let picker = Picker::new_with_callback(
+                columns,
+                0,
+                commands,
+                keymap,
+                move |_cx, command, _action| {
+                    let command = command.clone();
+                    Some(Box::new(
+                        move |compositor: &mut Compositor, cx: &mut compositor::Context| {
+                            let mut ctx = Context {
+                                register,
+                                count,
+                                editor: cx.editor,
+                                callback: Vec::new(),
+                                on_next_key_callback: None,
+                                jobs: cx.jobs,
+                            };
+                            let focus = view!(ctx.editor).id;
 
-                command.execute(&mut ctx);
+                            if let Some(editor_view) = compositor.find::<ui::EditorView>() {
+                                editor_view.execute_command(&command, &mut ctx);
+                                editor_view.set_on_next_key(ctx.on_next_key_callback.take());
+                            } else {
+                                command.execute(&mut ctx);
+                            }
 
-                if ctx.editor.tree.contains(focus) {
-                    let config = ctx.editor.config();
-                    let mode = ctx.editor.mode();
-                    let view = view_mut!(ctx.editor, focus);
-                    let doc = doc_mut!(ctx.editor, &view.doc);
+                            if ctx.editor.tree.contains(focus) {
+                                let config = ctx.editor.config();
+                                let mode = ctx.editor.mode();
+                                let view = view_mut!(ctx.editor, focus);
+                                let doc = doc_mut!(ctx.editor, &view.doc);
 
-                    view.ensure_cursor_in_view(doc, config.scrolloff);
+                                view.ensure_cursor_in_view(doc, config.scrolloff);
 
-                    if mode != Mode::Insert {
-                        doc.append_changes_to_history(view);
-                    }
-                }
-            });
+                                if mode != Mode::Insert {
+                                    doc.append_changes_to_history(view);
+                                }
+                            }
+
+                            let callbacks = ctx.callback;
+                            for callback in callbacks {
+                                callback(compositor, cx);
+                            }
+                        },
+                    ))
+                },
+            );
             compositor.push(Box::new(overlaid(picker)));
         },
     ));
