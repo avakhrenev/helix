@@ -1,29 +1,21 @@
 {
   stdenv,
   lib,
+  pkgs,
   runCommand,
   tree-sitter,
+  languagesConfig ? lib.importTOML ./languages.toml,
+  lockedGrammars ? lib.importJSON ./grammars.json,
   includeGrammarIf ? _: true,
   grammarOverlays ? [ ],
   ...
 }:
 let
-  languagesConfig = builtins.fromTOML (builtins.readFile ./languages.toml);
   isGitGrammar =
     grammar:
     builtins.hasAttr "source" grammar
     && builtins.hasAttr "git" grammar.source
     && builtins.hasAttr "rev" grammar.source;
-  isGitHubGrammar = grammar: lib.hasPrefix "https://github.com" grammar.source.git;
-  toGitHubFetcher =
-    url:
-    let
-      match = builtins.match "https://github\\.com/([^/]*)/([^/]*)/?" url;
-    in
-    {
-      owner = builtins.elemAt match 0;
-      repo = builtins.elemAt match 1;
-    };
   # If `use-grammars.only` is set, use only those grammars.
   # If `use-grammars.except` is set, use all other grammars.
   # Otherwise use all grammars.
@@ -40,35 +32,28 @@ let
   buildGrammar =
     grammar:
     let
-      gh = toGitHubFetcher grammar.source.git;
-      sourceGit = builtins.fetchTree {
-        type = "git";
-        url = grammar.source.git;
-        rev = grammar.source.rev;
-        ref = grammar.source.ref or "HEAD";
-        shallow = true;
-      };
-      sourceGitHub = builtins.fetchTree {
-        type = "github";
-        owner = gh.owner;
-        repo = gh.repo;
-        inherit (grammar.source) rev;
-      };
-      source = if isGitHubGrammar grammar then sourceGitHub else sourceGit;
-      # `buildGrammar` errors if the version doesn't match `tree-sitter.json`
-      treeSitterJSON = "${source}/${grammar.source.subpath or "."}/tree-sitter.json";
-      srcVersion =
-        if builtins.pathExists treeSitterJSON then
-          (lib.importJSON treeSitterJSON).metadata.version or "0"
-        else
-          "0";
+      locked = lockedGrammars.${grammar.name};
     in
-    # see https://github.com/NixOS/nixpkgs/blob/79a616fd724cfc5c3ea28d5ca6d1355d196b07e9/pkgs/by-name/tr/tree-sitter/grammars/build-grammar.nix
+    assert locked.source == grammar.source;
     tree-sitter.passthru.buildGrammar {
       language = grammar.name;
-      version = "${srcVersion}+${source.shortRev}";
-      src = source;
+      version = lib.sources.shortRev grammar.source.rev;
+      src = pkgs.${locked.nurl.fetcher} locked.nurl.args;
       location = grammar.source.subpath or null;
+
+      # Use the commit as the package version and read parser metadata at build time.
+      configurePhase = ''
+        runHook preConfigure
+        if [[ -f tree-sitter.json ]]; then
+          grammarPath=$(jq -r '
+            .grammars
+            | (map(select(.name == env.language))[0] // .[0])
+            | .path // "."
+          ' tree-sitter.json)
+          cd -- "$grammarPath"
+        fi
+        runHook postConfigure
+      '';
     };
   grammarsToBuild = builtins.filter includeGrammarIf gitGrammars;
   builtGrammars = builtins.map (grammar: {

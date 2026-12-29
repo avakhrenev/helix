@@ -49,6 +49,8 @@ let
       ./runtime
       ./flake.lock
       ./languages.toml
+      ./grammars.json
+      ./contrib/update-grammars.py
       (fs.fileFilter (file: lib.strings.hasInfix ".git" file.name) ./.)
       (fs.fileFilter (file: file.hasExt "svg") ./.)
       (fs.fileFilter (file: file.hasExt "md") ./.)
@@ -70,7 +72,11 @@ let
   # that they reside in. It is built by calling the derivation in the
   # grammars.nix file, then taking the runtime directory in the git repo
   # and hooking symlinks up to it.
-  grammars = callPackage ./grammars.nix { inherit grammarOverlays includeGrammarIf; };
+  grammars = callPackage ./grammars.nix {
+    languagesConfig = languages_all;
+    lockedGrammars = lib.importJSON ./grammars.json;
+    inherit grammarOverlays includeGrammarIf;
+  };
   runtimeDir = runCommand "helix-runtime" { } ''
     mkdir -vp $out
     ln -vs -t $out ${./runtime}/*
