@@ -13,4 +13,4 @@ tests/indent/** linguist-documentation
 tests/query/** linguist-documentation
 Cargo.lock text
 Cargo.nix linguist-generated whitespace=-blank-at-eof
-vendor/termina/** linguist-vendored
+patches/termina-base-layout-key.patch -text whitespace=-blank-at-eol

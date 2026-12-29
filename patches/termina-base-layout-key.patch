@@ -1,0 +1,278 @@
+diff --git a/src/event.rs b/src/event.rs
+index 042ca2b..3fa7091 100644
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -165,6 +165,12 @@ pub struct KeyEvent {
+     /// This is empty unless the input source reports state outside the ordinary modifier mask,
+     /// such as keypad-originated input, Caps Lock, or Num Lock.
+     pub state: KeyEventState,
++
++    /// Physical PC-101 base-layout key reported via the Kitty keyboard protocol's
++    /// `REPORT_ALTERNATE_KEYS` flag, with US QWERTY Shift applied when `Shift` was held.
++    ///
++    /// This is `None` when the terminal did not report an alternate base-layout key.
++    pub base_layout_key: Option<char>,
+ }
+ 
+ impl KeyEvent {
+@@ -175,6 +181,7 @@ impl KeyEvent {
+             modifiers,
+             kind: KeyEventKind::Press,
+             state: KeyEventState::NONE,
++            base_layout_key: None,
+         }
+     }
+ }
+@@ -186,6 +193,7 @@ impl From<KeyCode> for KeyEvent {
+             kind: KeyEventKind::Press,
+             modifiers: Modifiers::NONE,
+             state: KeyEventState::NONE,
++            base_layout_key: None,
+         }
+     }
+ }
+diff --git a/src/parse.rs b/src/parse.rs
+index 5f36b20..bf96b80 100644
+--- a/src/parse.rs
++++ b/src/parse.rs
+@@ -295,6 +295,7 @@ fn parse_csi(buffer: &[u8]) -> Result<Option<Event>> {
+             modifiers: Modifiers::SHIFT,
+             kind: KeyEventKind::Press,
+             state: KeyEventState::NONE,
++            base_layout_key: None,
+         })),
+         b'M' => return parse_csi_normal_mouse(buffer),
+         b'<' => return parse_csi_sgr_mouse(buffer),
+@@ -401,6 +402,34 @@ fn modifier_and_kind_parsed(iter: &mut dyn Iterator<Item = &str>) -> Result<(u8,
+     }
+ }
+ 
++fn us_qwerty_shift(c: char) -> char {
++    match c {
++        'a'..='z' => c.to_ascii_uppercase(),
++        '`' => '~',
++        '1' => '!',
++        '2' => '@',
++        '3' => '#',
++        '4' => '$',
++        '5' => '%',
++        '6' => '^',
++        '7' => '&',
++        '8' => '*',
++        '9' => '(',
++        '0' => ')',
++        '-' => '_',
++        '=' => '+',
++        '[' => '{',
++        ']' => '}',
++        '\\' => '|',
++        ';' => ':',
++        '\'' => '"',
++        ',' => '<',
++        '.' => '>',
++        '/' => '?',
++        _ => c,
++    }
++}
++
+ fn parse_csi_u_encoded_key_code(buffer: &[u8]) -> Result<Option<Event>> {
+     assert!(buffer.starts_with(b"\x1B")); // CSI
+     assert!(buffer.ends_with(b"u"));
+@@ -499,23 +528,59 @@ fn parse_csi_u_encoded_key_code(buffer: &[u8]) -> Result<Option<Event>> {
+     // When the "report alternate keys" flag is enabled in the Kitty Keyboard Protocol
+     // and the terminal sends a keyboard event containing shift, the sequence will
+     // contain an additional codepoint separated by a ':' character which contains
+-    // the shifted character according to the keyboard layout.
+-    if modifiers.contains(Modifiers::SHIFT) {
+-        if let Some(shifted_c) = codepoints
+-            .next()
+-            .and_then(|codepoint| codepoint.parse::<u32>().ok())
+-            .and_then(char::from_u32)
+-        {
++    // the shifted character according to the keyboard layout, optionally followed by
++    // a third codepoint containing the physical PC-101 base-layout key.
++    let shifted_key = codepoints
++        .next()
++        .and_then(|codepoint| codepoint.parse::<u32>().ok())
++        .and_then(char::from_u32);
++    let raw_base_layout_key = codepoints
++        .next()
++        .and_then(|codepoint| codepoint.parse::<u32>().ok())
++        .and_then(char::from_u32);
++
++    let was_shifted = modifiers.contains(Modifiers::SHIFT);
++    let base_layout_key = raw_base_layout_key.map(|base| {
++        if was_shifted {
++            us_qwerty_shift(base)
++        } else {
++            base
++        }
++    });
++
++    if was_shifted {
++        if let Some(shifted_c) = shifted_key {
+             code = KeyCode::Char(shifted_c);
+             modifiers.set(Modifiers::SHIFT, false);
+         }
+     }
+ 
++    // When REPORT_ASSOCIATED_TEXT is enabled, field 3 carries the text produced by the
++    // key press (covering CapsLock, AltGr, and macOS Option-composed characters).
++    if let Some(text_field) = split.next() {
++        if !text_field.is_empty()
++            && !modifiers.intersects(
++                Modifiers::CONTROL | Modifiers::SUPER | Modifiers::HYPER | Modifiers::META,
++            )
++        {
++            let mut text_chars = text_field
++                .split(':')
++                .filter_map(|cp| cp.parse::<u32>().ok().and_then(char::from_u32));
++            if let (Some(text_c), None) = (text_chars.next(), text_chars.next()) {
++                if !text_c.is_control() && KeyCode::Char(text_c) != code {
++                    code = KeyCode::Char(text_c);
++                    modifiers.remove(Modifiers::SHIFT | Modifiers::ALT);
++                }
++            }
++        }
++    }
++
+     let event = Event::Key(KeyEvent {
+         code,
+         modifiers,
+         kind,
+         state: state_from_keycode | state_from_modifiers,
++        base_layout_key,
+     });
+ 
+     Ok(Some(event))
+@@ -612,6 +677,7 @@ fn parse_csi_modifier_key_code(buffer: &[u8]) -> Result<Option<Event>> {
+         modifiers,
+         kind,
+         state: KeyEventState::NONE,
++        base_layout_key: None,
+     });
+ 
+     Ok(Some(event))
+@@ -658,6 +724,7 @@ fn parse_csi_special_key_code(buffer: &[u8]) -> Result<Option<Event>> {
+         modifiers,
+         kind,
+         state,
++        base_layout_key: None,
+     });
+ 
+     Ok(Some(event))
+@@ -985,7 +1052,8 @@ fn parse_csi_keyboard_enhancement_flags(buffer: &[u8]) -> Result<Option<Event>>
+         return Ok(None);
+     }
+ 
+-    let bits = buffer[3];
++    let s = str::from_utf8(&buffer[3..buffer.len() - 1])?;
++    let bits = s.parse::<u8>().map_err(|_| MalformedSequenceError)?;
+     let mut flags = KittyKeyboardFlags::empty();
+ 
+     if bits & 1 != 0 {
+@@ -1000,10 +1068,9 @@ fn parse_csi_keyboard_enhancement_flags(buffer: &[u8]) -> Result<Option<Event>>
+     if bits & 8 != 0 {
+         flags |= KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES;
+     }
+-    // TODO: support this
+-    // if bits & 16 != 0 {
+-    //     flags |= KeyboardEnhancementFlags::REPORT_ASSOCIATED_TEXT;
+-    // }
++    if bits & 16 != 0 {
++        flags |= KittyKeyboardFlags::REPORT_ASSOCIATED_TEXT;
++    }
+ 
+     Ok(Some(Event::Csi(Csi::Keyboard(csi::Keyboard::ReportFlags(
+         flags,
+@@ -1363,4 +1430,77 @@ mod test {
+         let event = parse_event(b"\x1b[200~\x1b[201~", false).unwrap();
+         assert_eq!(event, Some(Event::Paste("".to_string())));
+     }
++
++    #[test]
++    fn parse_kitty_base_layout_key_and_associated_text() {
++        // Russian 'о' on physical 'j'
++        let event = parse_event(b"\x1b[1086::106;1;1086u", false)
++            .unwrap()
++            .unwrap();
++        assert_eq!(
++            event,
++            Event::Key(KeyEvent {
++                code: KeyCode::Char('о'),
++                modifiers: Modifiers::NONE,
++                kind: KeyEventKind::Press,
++                state: KeyEventState::NONE,
++                base_layout_key: Some('j'),
++            })
++        );
++
++        // Russian Shift+';' -> 'Ж', base_layout_key -> ':'
++        let event = parse_event(b"\x1b[1078:1046:59;2;1046u", false)
++            .unwrap()
++            .unwrap();
++        assert_eq!(
++            event,
++            Event::Key(KeyEvent {
++                code: KeyCode::Char('Ж'),
++                modifiers: Modifiers::NONE,
++                kind: KeyEventKind::Press,
++                state: KeyEventState::NONE,
++                base_layout_key: Some(':'),
++            })
++        );
++
++        // Russian Ctrl+'с' on physical 'c'
++        let event = parse_event(b"\x1b[1089::99;5u", false).unwrap().unwrap();
++        assert_eq!(
++            event,
++            Event::Key(KeyEvent {
++                code: KeyCode::Char('с'),
++                modifiers: Modifiers::CONTROL,
++                kind: KeyEventKind::Press,
++                state: KeyEventState::NONE,
++                base_layout_key: Some('c'),
++            })
++        );
++
++        // Russian CapsLock+'о' -> 'О', base_layout_key stays unshifted 'j'
++        let event = parse_event(b"\x1b[1086::106;65;1054u", false)
++            .unwrap()
++            .unwrap();
++        assert_eq!(
++            event,
++            Event::Key(KeyEvent {
++                code: KeyCode::Char('О'),
++                modifiers: Modifiers::NONE,
++                kind: KeyEventKind::Press,
++                state: KeyEventState::CAPS_LOCK,
++                base_layout_key: Some('j'),
++            })
++        );
++
++        // Multi-digit Kitty keyboard enhancement flags (1 | 4 | 8 | 16 = 29)
++        let event = parse_event(b"\x1b[?29u", false).unwrap().unwrap();
++        assert_eq!(
++            event,
++            Event::Csi(Csi::Keyboard(csi::Keyboard::ReportFlags(
++                KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES
++                    | KittyKeyboardFlags::REPORT_ALTERNATE_KEYS
++                    | KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
++                    | KittyKeyboardFlags::REPORT_ASSOCIATED_TEXT
++            )))
++        );
++    }
+ }
+diff --git a/src/parse/windows.rs b/src/parse/windows.rs
+index 129e00b..f6a8de5 100644
+--- a/src/parse/windows.rs
++++ b/src/parse/windows.rs
+@@ -317,6 +317,8 @@ pub(crate) mod legacy {
+                         modifiers,
+                         kind,
+                         state: KeyEventState::empty(),
++                base_layout_key: None,
++                        base_layout_key: None,
+                     };
+                     return Some(WindowsKeyEvent::KeyEvent(key_event));
+                 }

@@ -54,6 +54,19 @@
       devShells = lib.mapAttrs (system: pkgs: {
         default =
           let
+            toolchain = msrvFor.${system};
+            terminaSrc = import ./termina.nix { inherit pkgs; };
+            cargoConfig = pkgs.writeText "helix-cargo-paths.toml" ''
+              paths = ["${terminaSrc}"]
+            '';
+            cargoWrapper = pkgs.writeShellScriptBin "cargo" ''
+              exec ${toolchain}/bin/cargo --config ${cargoConfig} "$@"
+            '';
+            # Generate the registry-based graph without embedding a Nix store path.
+            crate2nixWrapper = pkgs.writeShellScriptBin "crate2nix" ''
+              export PATH="${toolchain}/bin:$PATH"
+              exec ${lib.getExe pkgs.crate2nix} "$@"
+            '';
             commonRustFlagsEnv = "-C link-arg=-fuse-ld=lld -C target-cpu=native --cfg tokio_unstable";
             platformRustFlagsEnv = lib.optionalString pkgs.stdenv.hostPlatform.isLinux "-Clink-arg=-Wl,--no-rosegment";
           in
@@ -61,8 +74,8 @@
             nativeBuildInputs =
               with pkgs;
               [
-                msrvFor.${system}
-                crate2nix
+                toolchain
+                crate2nixWrapper
                 git
                 lld
                 cargo-flamegraph
@@ -72,6 +85,7 @@
               ++ (lib.optional (stdenv.isx86_64 && stdenv.hostPlatform.isLinux) cargo-tarpaulin)
               ++ (lib.optional stdenv.hostPlatform.isLinux lldb);
             shellHook = ''
+              export PATH="${cargoWrapper}/bin:$PATH"
               export RUST_BACKTRACE="1"
               export RUSTFLAGS="''${RUSTFLAGS:-""} ${commonRustFlagsEnv} ${platformRustFlagsEnv}"
             '';

@@ -66,6 +66,7 @@ let
   '';
 
   crateOverrides = {
+    termina = _: { src = import ./termina.nix { inherit pkgs; }; };
     helix-loader = _: {
       HELIX_NIX_BUILD = "1";
       postPatch = ''
