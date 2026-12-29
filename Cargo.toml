@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/termina"]
 members = [
   "helix-core",
   "helix-view",
@@ -52,7 +53,8 @@ futures-executor = "0.3"
 futures-util = { version = "0.3", features = ["std", "async-await"], default-features = false }
 tokio-stream = "0.1.18"
 toml = "1.1"
-termina = "0.3"
+# Expose Kitty base-layout keys for layout-independent key bindings.
+termina = { path = "vendor/termina", version = "0.3.3" }
 sonic-rs = "0.5"
 globset = "0.4"
 etcetera = "0.11"

@@ -9006,7 +9006,7 @@ rec {
         crateName = "termina";
         version = "0.3.3";
         edition = "2021";
-        sha256 = "0km0c8zdpprqin2i1r9vr9nv362i519pzbz0vv6sad7yxy4shj4h";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./vendor/termina; };
         authors = [
           "Michael Davis <mcarsondavis@gmail.com>"
         ];

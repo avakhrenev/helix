@@ -567,6 +567,7 @@ impl From<KeyEvent> for termina::event::KeyEvent {
                 modifiers: modifiers.into(),
                 kind: termina::event::KeyEventKind::Press,
                 state: termina::event::KeyEventState::NONE,
+                base_layout_key: None,
             }
         } else {
             termina::event::KeyEvent {
@@ -574,6 +575,7 @@ impl From<KeyEvent> for termina::event::KeyEvent {
                 modifiers: modifiers.into(),
                 kind: termina::event::KeyEventKind::Press,
                 state: termina::event::KeyEventState::NONE,
+                base_layout_key: None,
             }
         }
     }
