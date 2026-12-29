@@ -2738,6 +2738,168 @@ fn reset_diff_change(
     Ok(())
 }
 
+fn diff_base(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    if args.is_empty() {
+        let msg = match cx.editor.diff_providers.diff_base() {
+            Some(base) => format!("Diff base: {base}"),
+            None => "Diff base: HEAD".to_owned(),
+        };
+        cx.editor.set_status(msg);
+        return Ok(());
+    }
+
+    let rev = args[0].trim();
+    if rev.is_empty() || rev == "HEAD" || rev == "reset" || rev == "default" {
+        cx.editor.diff_providers.set_diff_base(None);
+        cx.editor.refresh_diff_bases();
+        cx.editor.set_status("Diff base reset to HEAD");
+        return Ok(());
+    }
+
+    let cwd = {
+        let (_, doc) = current_ref!(cx.editor);
+        doc.path()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(helix_stdx::env::current_working_dir)
+    };
+    let trust_full = doc_trust_full(cx.editor);
+    let resolved = cx
+        .editor
+        .diff_providers
+        .resolve_diff_base(&cwd, rev, trust_full)?;
+
+    cx.editor.diff_providers.set_diff_base(Some(rev.to_owned()));
+    cx.editor.refresh_diff_bases();
+    cx.editor
+        .set_status(format!("Diff base set to {rev} ({resolved})"));
+    Ok(())
+}
+
+fn diff_preview_hunk(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let (view, doc) = current_ref!(cx.editor);
+    let Some(handle) = doc.diff_handle() else {
+        bail!("Diff is not available in the current buffer")
+    };
+
+    let diff = handle.load();
+    let doc_text = doc.text().slice(..);
+    let line = doc.selection(view.id).primary().cursor_line(doc_text) as u32;
+    let Some(hunk_idx) = diff.hunk_at(line, true) else {
+        bail!("There is no diff change at the cursor position")
+    };
+
+    let hunk = diff.nth_hunk(hunk_idx);
+    let diff_base = diff.diff_base();
+    let base_len_lines = diff_base.len_lines();
+    let doc_len_lines = doc_text.len_lines();
+
+    let mut body = String::new();
+    let before_count = hunk.before.len();
+    let after_count = hunk.after.len();
+    let before_start = if before_count == 0 {
+        hunk.before.start
+    } else {
+        hunk.before.start + 1
+    };
+    let after_start = if after_count == 0 {
+        hunk.after.start
+    } else {
+        hunk.after.start + 1
+    };
+    body.push_str(&format!(
+        "@@ -{before_start},{before_count} +{after_start},{after_count} @@\n"
+    ));
+
+    for idx in hunk.before.clone() {
+        let idx = idx as usize;
+        if idx < base_len_lines {
+            let line_str = diff_base.line(idx).to_string();
+            body.push('-');
+            body.push_str(line_str.trim_end_matches(['\r', '\n']));
+            body.push('\n');
+        }
+    }
+    for idx in hunk.after.clone() {
+        let idx = idx as usize;
+        if idx < doc_len_lines {
+            let line_str = doc_text.line(idx).to_string();
+            body.push('+');
+            body.push_str(line_str.trim_end_matches(['\r', '\n']));
+            body.push('\n');
+        }
+    }
+    drop(diff);
+
+    // Choose a fence longer than any backtick run in the diff body.
+    let mut max_ticks = 3usize;
+    let mut run = 0usize;
+    for b in body.bytes() {
+        if b == b'`' {
+            run += 1;
+            max_ticks = max_ticks.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(max_ticks + 1);
+    let contents = format!("{fence}diff\n{body}{fence}");
+
+    let callback = async move {
+        let call: job::Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, compositor: &mut Compositor| {
+                let markdown = ui::Markdown::new(contents, editor.syn_loader.clone());
+                let popup = Popup::new("diff-hunk", markdown).auto_close(true);
+                compositor.replace_or_push("diff-hunk", popup);
+            },
+        ));
+        Ok(call)
+    };
+    cx.jobs.callback(callback);
+
+    Ok(())
+}
+
+fn diff_inline_toggle(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let mut config = cx.editor.config().deref().clone();
+    config.inline_diff = !config.inline_diff;
+    let enabled = config.inline_diff;
+    cx.editor
+        .config_events
+        .0
+        .send(ConfigEvent::Update(Box::new(config)))?;
+    cx.editor.set_status(if enabled {
+        "Inline diff enabled"
+    } else {
+        "Inline diff disabled"
+    });
+    Ok(())
+}
+
 fn clear_register(
     cx: &mut compositor::Context,
     args: Args,
@@ -3991,6 +4153,39 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &["diffget", "diffg"],
         doc: "Reset the diff change at the cursor position.",
         fun: reset_diff_change,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "diff-base",
+        aliases: &["db"],
+        doc: "Show or set the VCS diff base revision (e.g. main, HEAD~3, main...HEAD, or reset).",
+        fun: diff_base,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(1)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "diff-preview-hunk",
+        aliases: &["diffp", "dp"],
+        doc: "Preview the diff hunk under the cursor in a popup.",
+        fun: diff_preview_hunk,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "diff-inline-toggle",
+        aliases: &["dit"],
+        doc: "Toggle inline diff rendering (deleted virtual lines and changed-line tints).",
+        fun: diff_inline_toggle,
         completer: CommandCompleter::none(),
         signature: Signature {
             positionals: (0, Some(0)),

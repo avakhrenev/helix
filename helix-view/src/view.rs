@@ -1,6 +1,7 @@
 use crate::{
     align_view,
     annotations::diagnostics::InlineDiagnostics,
+    annotations::diff::InlineDiffAnnotation,
     document::{DocumentColorSwatches, DocumentInlayHints},
     editor::{GutterConfig, GutterType},
     graphics::Rect,
@@ -487,6 +488,10 @@ impl View {
                 .add_inline_annotations(padding_after_inlay_hints, None);
         };
         let config = doc.config.load();
+
+        if config.inline_diff && doc.diff_handle().is_some() {
+            text_annotations.add_line_annotation(InlineDiffAnnotation::new(doc));
+        }
 
         if config.lsp.display_color_swatches {
             if let Some(DocumentColorSwatches {

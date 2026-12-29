@@ -543,7 +543,15 @@ where
         .unwrap_or_default()
         .to_string();
 
-    write(context, head.into());
+    if let Some(base) = context.editor.diff_providers.diff_base() {
+        if head.is_empty() {
+            write(context, format!("vs {base}").into());
+        } else {
+            write(context, format!("{head} (vs {base})").into());
+        }
+    } else {
+        write(context, head.into());
+    }
 }
 
 fn render_register<'a, F>(context: &mut RenderContext<'a>, write: F)

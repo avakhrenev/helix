@@ -156,3 +156,161 @@ fn symlink_to_git_repo() {
     assert_eq!(git::get_diff_base(&file_link, true).unwrap(), contents);
     assert_eq!(git::get_diff_base(&file, true).unwrap(), contents);
 }
+
+#[test]
+fn diff_base_against_branch_and_parent() {
+    let temp_git = empty_git_repo();
+    let file = temp_git.path().join("file.txt");
+    File::create(&file).unwrap().write_all(b"v1\n").unwrap();
+    create_commit(temp_git.path(), true);
+
+    exec_git_cmd("checkout -b feature", temp_git.path());
+    File::create(&file).unwrap().write_all(b"v2\n").unwrap();
+    let new_file = temp_git.path().join("added.txt");
+    File::create(&new_file)
+        .unwrap()
+        .write_all(b"brand new\n")
+        .unwrap();
+    create_commit(temp_git.path(), true);
+
+    // Default HEAD base sees v2
+    assert_eq!(git::get_diff_base_at(&file, None, true).unwrap(), b"v2\n");
+    // Branch ref `main` and parent ref `HEAD~1` both see v1
+    assert_eq!(
+        git::get_diff_base_at(&file, Some("main"), true).unwrap(),
+        b"v1\n"
+    );
+    assert_eq!(
+        git::get_diff_base_at(&file, Some("HEAD~1"), true).unwrap(),
+        b"v1\n"
+    );
+
+    // Short commit hash prefix works as diff base
+    let main_short = git::resolve_diff_base(temp_git.path(), "main", true).unwrap();
+    assert_eq!(
+        git::get_diff_base_at(&file, Some(&main_short), true).unwrap(),
+        b"v1\n"
+    );
+
+    // Newly added branch file has empty base relative to `main`
+    assert_eq!(
+        git::get_diff_base_at(&new_file, Some("main"), true).unwrap(),
+        b""
+    );
+}
+
+#[test]
+fn diff_base_merge_base() {
+    let temp_git = empty_git_repo();
+    let shared = temp_git.path().join("shared.txt");
+    let main_only = temp_git.path().join("main_only.txt");
+
+    File::create(&shared)
+        .unwrap()
+        .write_all(b"common\n")
+        .unwrap();
+    File::create(&main_only)
+        .unwrap()
+        .write_all(b"main-v1\n")
+        .unwrap();
+    create_commit(temp_git.path(), true);
+
+    // Branch off from common base
+    exec_git_cmd("checkout -b feature", temp_git.path());
+    File::create(&shared)
+        .unwrap()
+        .write_all(b"feature-edit\n")
+        .unwrap();
+    create_commit(temp_git.path(), true);
+
+    // Advance main independently with an unrelated change
+    exec_git_cmd("checkout main", temp_git.path());
+    File::create(&main_only)
+        .unwrap()
+        .write_all(b"main-v2\n")
+        .unwrap();
+    create_commit(temp_git.path(), true);
+
+    // Return to feature branch
+    exec_git_cmd("checkout feature", temp_git.path());
+
+    // Direct diff against `main` sees `main-v2`, whereas merge-base `main...HEAD` sees `main-v1`
+    assert_eq!(
+        git::get_diff_base_at(&main_only, Some("main"), true).unwrap(),
+        b"main-v2\n"
+    );
+    assert_eq!(
+        git::get_diff_base_at(&main_only, Some("main...HEAD"), true).unwrap(),
+        b"main-v1\n"
+    );
+    assert_eq!(
+        git::get_diff_base_at(&shared, Some("main..."), true).unwrap(),
+        b"common\n"
+    );
+}
+
+#[test]
+fn changed_files_against_branch_base() {
+    use crate::FileChange;
+    use std::sync::{Arc, Mutex};
+
+    let temp_git = empty_git_repo();
+    let modified = temp_git.path().join("modified.txt");
+    let deleted = temp_git.path().join("deleted.txt");
+    let untouched = temp_git.path().join("untouched.txt");
+
+    File::create(&modified).unwrap().write_all(b"a\n").unwrap();
+    File::create(&deleted).unwrap().write_all(b"bye\n").unwrap();
+    File::create(&untouched).unwrap().write_all(b"same\n").unwrap();
+    create_commit(temp_git.path(), true);
+
+    exec_git_cmd("checkout -b feature", temp_git.path());
+    File::create(&modified).unwrap().write_all(b"b\n").unwrap();
+    std::fs::remove_file(&deleted).unwrap();
+    let added = temp_git.path().join("added.txt");
+    File::create(&added).unwrap().write_all(b"new\n").unwrap();
+    create_commit(temp_git.path(), true);
+
+    // Also add an unstaged worktree edit on top of the committed branch
+    let worktree_edit = temp_git.path().join("untracked.txt");
+    File::create(&worktree_edit)
+        .unwrap()
+        .write_all(b"wip\n")
+        .unwrap();
+
+    let found = Arc::new(Mutex::new(Vec::new()));
+    let found_clone = found.clone();
+    git::for_each_changed_file_at(temp_git.path(), Some("main...HEAD"), true, move |res| {
+        if let Ok(change) = res {
+            let kind = match &change {
+                FileChange::Added { .. } => "added",
+                FileChange::Modified { .. } => "modified",
+                FileChange::Deleted { .. } => "deleted",
+                FileChange::Untracked { .. } => "untracked",
+                FileChange::Renamed { .. } => "renamed",
+                FileChange::Conflict { .. } => "conflict",
+            };
+            let name = change
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            found_clone.lock().unwrap().push((name, kind));
+        }
+        true
+    })
+    .unwrap();
+
+    let mut found = found.lock().unwrap().clone();
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            ("added.txt".to_owned(), "added"),
+            ("deleted.txt".to_owned(), "deleted"),
+            ("modified.txt".to_owned(), "modified"),
+            ("untracked.txt".to_owned(), "untracked"),
+        ]
+    );
+}

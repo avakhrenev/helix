@@ -1180,3 +1180,119 @@ async fn command_palette_push_layer() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn diff_base_inline_and_preview_hunk() -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::process::Command;
+
+    let repo_dir = tempfile::tempdir()?;
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo_dir.path())
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env("GIT_TERMINAL_PROMPT", "false")
+            .env("GIT_AUTHOR_DATE", "2000-01-01 00:00:00 +0000")
+            .env("GIT_COMMITTER_DATE", "2000-01-01 00:00:00 +0000")
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
+            .env("GIT_CONFIG_VALUE_0", "false")
+            .env("GIT_CONFIG_KEY_1", "init.defaultBranch")
+            .env("GIT_CONFIG_VALUE_1", "main")
+            .output()
+            .expect("git command should execute");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_git(&["init"]);
+    run_git(&["config", "user.name", "helix-test"]);
+    run_git(&["config", "user.email", "test@helix.org"]);
+
+    let file_path = repo_dir.path().join("demo.txt");
+    std::fs::File::create(&file_path)?
+        .write_all(b"keep0\nold_line\nkeep2\n")?;
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    run_git(&["checkout", "-b", "feature"]);
+    std::fs::File::create(&file_path)?
+        .write_all(b"keep0\nnew_line\nkeep2\n")?;
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-m", "feature change"]);
+
+    let mut app = helpers::AppBuilder::new()
+        .with_file(&file_path, None)
+        .build()?;
+
+    test_key_sequences(
+        &mut app,
+        vec![
+            (
+                Some(":diff<minus>base main...HEAD<ret>"),
+                Some(&|app| {
+                    assert_eq!(
+                        app.editor.diff_providers.diff_base().as_deref(),
+                        Some("main...HEAD")
+                    );
+                    let status = app.editor.get_status().unwrap().0.as_ref();
+                    assert!(
+                        status.starts_with("Diff base set to main...HEAD ("),
+                        "unexpected status: {status}"
+                    );
+                }),
+            ),
+            (
+                Some(":diff<minus>inline<minus>toggle<ret>"),
+                Some(&|app| {
+                    assert!(app.editor.config().inline_diff);
+                }),
+            ),
+            (
+                Some("gg:diff<minus>preview<minus>hunk<ret>"),
+                Some(&|app| {
+                    let (msg, severity) = app.editor.get_status().unwrap();
+                    assert_eq!(severity, &helix_core::diagnostic::Severity::Error);
+                    assert!(
+                        msg.ends_with("There is no diff change at the cursor position"),
+                        "unexpected error status: {msg}"
+                    );
+                }),
+            ),
+            (
+                Some("]g:diff<minus>preview<minus>hunk<ret>"),
+                Some(&|app| {
+                    let (view, doc) = helix_view::current_ref!(app.editor);
+                    let line = doc
+                        .selection(view.id)
+                        .primary()
+                        .cursor_line(doc.text().slice(..));
+                    assert_eq!(line, 1);
+                    if let Some((_, severity)) = app.editor.get_status() {
+                        assert_ne!(severity, &helix_core::diagnostic::Severity::Error);
+                    }
+                }),
+            ),
+            (
+                Some("<esc>:diff<minus>base reset<ret>"),
+                Some(&|app| {
+                    assert_eq!(app.editor.diff_providers.diff_base(), None);
+                    assert_eq!(
+                        app.editor.get_status().unwrap().0.as_ref(),
+                        "Diff base reset to HEAD"
+                    );
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+
+    Ok(())
+}

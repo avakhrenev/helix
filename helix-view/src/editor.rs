@@ -422,6 +422,8 @@ pub struct Config {
     pub jump_label_alphabet: Vec<char>,
     /// Display diagnostic below the line they occur.
     pub inline_diagnostics: InlineDiagnosticsConfig,
+    /// Display deleted/previous diff lines inline as virtual text and tint changed lines.
+    pub inline_diff: bool,
     pub end_of_line_diagnostics: DiagnosticFilter,
     // Set to override the default clipboard provider
     pub clipboard_provider: ClipboardProvider,
@@ -1246,6 +1248,7 @@ impl Default for Config {
             indent_heuristic: IndentationHeuristic::default(),
             jump_label_alphabet: ('a'..='z').collect(),
             inline_diagnostics: InlineDiagnosticsConfig::default(),
+            inline_diff: false,
             end_of_line_diagnostics: DiagnosticFilter::Enable(Severity::Hint),
             clipboard_provider: ClipboardProvider::default(),
             editor_config: true,
@@ -2156,6 +2159,25 @@ impl Editor {
         self.switch(id, action);
 
         Ok(id)
+    }
+
+    /// Recomputes VCS diff bases for all open documents (for example after changing `:diff-base`).
+    pub fn refresh_diff_bases(&mut self) {
+        let diff_providers = self.diff_providers.clone();
+        let workspace_trust = &self.workspace_trust;
+        for doc in self.documents.values_mut() {
+            let Some(path) = doc.path().map(Path::to_path_buf) else {
+                continue;
+            };
+            let trust_full = workspace_trust
+                .query(doc.workspace_root(), TrustQuery::Git)
+                .is_trusted();
+            match diff_providers.get_diff_base(&path, trust_full) {
+                Some(diff_base) => doc.set_diff_base(diff_base),
+                None => doc.clear_diff_handle(),
+            }
+            doc.set_version_control_head(diff_providers.get_current_head_name(&path, trust_full));
+        }
     }
 
     pub fn close(&mut self, id: ViewId) {

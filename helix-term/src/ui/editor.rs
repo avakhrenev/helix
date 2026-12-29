@@ -8,7 +8,7 @@ use crate::{
     ui::{
         document::{render_document, LinePos, TextRenderer},
         statusline,
-        text_decorations::{self, Decoration, DecorationManager, InlineDiagnostics},
+        text_decorations::{self, Decoration, DecorationManager, InlineDiagnostics, InlineDiff},
         Completion, ProgressSpinners,
     },
 };
@@ -93,6 +93,10 @@ impl EditorView {
 
         let text_annotations = view.text_annotations(doc, Some(theme));
         let mut decorations = DecorationManager::default();
+
+        if config.inline_diff && doc.diff_handle().is_some() {
+            decorations.add_decoration(InlineDiff::new(doc, theme));
+        }
 
         if is_focused && config.cursorline {
             decorations.add_decoration(Self::cursorline(doc, view, theme));
