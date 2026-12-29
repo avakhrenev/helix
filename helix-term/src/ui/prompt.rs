@@ -1,4 +1,4 @@
-use crate::compositor::{Component, Compositor, Context, Event, EventResult};
+use crate::compositor::{Component, Compositor, Context, Event, EventResult, InputLayoutKind};
 use crate::{alt, ctrl, key, shift, ui};
 use arc_swap::ArcSwap;
 use helix_core::syntax;
@@ -47,6 +47,7 @@ pub struct Prompt {
     pub doc_fn: DocFn,
     next_char_handler: Option<PromptCharHandler>,
     language: Option<(&'static str, Arc<ArcSwap<syntax::Loader>>)>,
+    use_text_layout: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +104,7 @@ impl Prompt {
             doc_fn: Box::new(|_| None),
             next_char_handler: None,
             language: None,
+            use_text_layout: false,
         }
     }
 
@@ -140,6 +142,15 @@ impl Prompt {
     pub fn with_history_register(&mut self, history_register: Option<char>) -> &mut Self {
         self.history_register = history_register;
         self
+    }
+
+    pub fn with_text_layout(mut self, use_text_layout: bool) -> Self {
+        self.use_text_layout = use_text_layout;
+        self
+    }
+
+    pub fn set_use_text_layout(&mut self, use_text_layout: bool) {
+        self.use_text_layout = use_text_layout;
     }
 
     pub(crate) fn history_register(&self) -> Option<char> {
@@ -796,5 +807,15 @@ impl Component for Prompt {
             Some(Position::new(area.y as usize + line, col)),
             editor.config().cursor_shape.from_mode(Mode::Insert),
         )
+    }
+
+    fn input_layout_kind(&self, _editor: &Editor) -> Option<InputLayoutKind> {
+        if self.next_char_handler.is_some() {
+            Some(InputLayoutKind::NormalCommand)
+        } else if self.use_text_layout {
+            Some(InputLayoutKind::TextInput)
+        } else {
+            Some(InputLayoutKind::CommandPrompt)
+        }
     }
 }

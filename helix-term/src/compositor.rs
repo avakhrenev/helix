@@ -37,6 +37,22 @@ impl Context<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputLayoutKind {
+    /// Normal/Select command dispatch: use physical US base-layout keys when available.
+    NormalCommand,
+    /// Command/picker prompt (e.g. `:`, file picker, command palette): force US OS layout,
+    /// keep actual text characters while mapping Ctrl/Alt shortcuts via base-layout key.
+    CommandPrompt,
+    /// Natural-language text input (Insert mode, `/`/`?` search, regex prompts, global search):
+    /// restore saved Insert layout, keep actual text characters while mapping Ctrl/Alt shortcuts
+    /// via base-layout key.
+    TextInput,
+    /// Single-character document motions/edits (`f`/`t`/`F`/`T`/`r`/`ms`): keep current OS layout
+    /// and use the actual typed Unicode character without base-layout remapping.
+    TextCharMotion,
+}
+
 pub trait Component: Any + AnyComponent {
     /// Process input events, return true if handled.
     fn handle_event(&mut self, _event: &Event, _ctx: &mut Context) -> EventResult {
@@ -71,6 +87,12 @@ pub trait Component: Any + AnyComponent {
     }
 
     fn id(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Declares the keyboard-layout behavior expected by this component, or `None` to defer
+    /// to underlying layers (for non-input overlays/popups).
+    fn input_layout_kind(&self, _editor: &Editor) -> Option<InputLayoutKind> {
         None
     }
 }
@@ -223,6 +245,15 @@ impl Compositor {
 
     pub fn layer_count(&self) -> usize {
         self.layers.len()
+    }
+
+    pub fn input_layout_kind(&self, editor: &Editor) -> InputLayoutKind {
+        for layer in self.layers.iter().rev() {
+            if let Some(kind) = layer.input_layout_kind(editor) {
+                return kind;
+            }
+        }
+        InputLayoutKind::NormalCommand
     }
 }
 

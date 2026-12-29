@@ -98,6 +98,9 @@ pub type OnKeyCallback = Box<dyn FnOnce(&mut Context, KeyEvent)>;
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum OnKeyCallbackKind {
     PseudoPending,
+    /// Pending single-character document input (e.g. `f`/`t`/`r`/`ms`) that should
+    /// receive the actual typed Unicode character rather than the US base-layout key.
+    PseudoPendingText,
     Fallback,
 }
 
@@ -136,6 +139,17 @@ impl Context<'_> {
         self.on_next_key_callback = Some((
             Box::new(on_next_key_callback),
             OnKeyCallbackKind::PseudoPending,
+        ));
+    }
+
+    #[inline]
+    pub fn on_next_text_key(
+        &mut self,
+        on_next_key_callback: impl FnOnce(&mut Context, KeyEvent) + 'static,
+    ) {
+        self.on_next_key_callback = Some((
+            Box::new(on_next_key_callback),
+            OnKeyCallbackKind::PseudoPendingText,
         ));
     }
 
@@ -1726,7 +1740,7 @@ fn find_char(cx: &mut Context, direction: Direction, inclusive: bool, extend: bo
     // need to wait for next key
     // TODO: should this be done by grapheme rather than char?  For example,
     // we can't properly handle the line-ending CRLF case here in terms of char.
-    cx.on_next_key(move |cx, event| {
+    cx.on_next_text_key(move |cx, event| {
         let motion: Motion = if event.code == KeyCode::Enter {
             Box::new(move |editor: &mut Editor| {
                 find_char_line_ending_motion(editor, count, direction, inclusive, extend);
@@ -1819,7 +1833,7 @@ fn replace(cx: &mut Context) {
     let mut buf = [0u8; 4]; // To hold utf8 encoded char.
 
     // need to wait for next key
-    cx.on_next_key(move |cx, event| {
+    cx.on_next_text_key(move |cx, event| {
         let (view, doc) = current!(cx.editor);
         let ch: Option<&str> = match event {
             KeyEvent {
@@ -2794,6 +2808,7 @@ fn global_search(cx: &mut Context) {
          }| { Some((path.as_ref().into(), Some((*line_start, *line_end)))) },
     )
     .with_history_register(Some(reg))
+    .with_text_layout(true)
     .with_dynamic_query(get_files, Some(275));
 
     cx.push_layer(Box::new(overlaid(picker)));
@@ -6418,7 +6433,7 @@ static SURROUND_HELP_TEXT: [(&str, &str); 6] = [
 ];
 
 fn surround_add(cx: &mut Context) {
-    cx.on_next_key(move |cx, event| {
+    cx.on_next_text_key(move |cx, event| {
         cx.editor.autoinfo = None;
         let (view, doc) = current!(cx.editor);
         // surround_len is the number of new characters being added.
@@ -6497,7 +6512,7 @@ fn surround_replace(cx: &mut Context) {
             Selection::new(ranges, selection.primary_index() * 2),
         );
 
-        cx.on_next_key(move |cx, event| {
+        cx.on_next_text_key(move |cx, event| {
             cx.editor.autoinfo = None;
             let (view, doc) = current!(cx.editor);
             let to = match event.char() {

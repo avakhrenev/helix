@@ -9,6 +9,7 @@ pub mod config;
 pub mod events;
 pub mod health;
 pub mod job;
+pub mod keyboard_layout;
 pub mod keymap;
 pub mod logging;
 pub mod ui;

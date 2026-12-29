@@ -6,7 +6,7 @@ use tui::{
     widgets::{Block, Widget as _},
 };
 
-use crate::compositor::{Component, Context, Event, EventResult};
+use crate::compositor::{Component, Context, Event, EventResult, InputLayoutKind};
 
 use super::{menu::Item, Menu, PromptEvent, Text};
 
@@ -100,5 +100,9 @@ impl<T: Item> Component for Select<T> {
         // Options menu
         let menu_area = area.clip_top(message_box_height);
         self.options.render(menu_area, surface, cx);
+    }
+
+    fn input_layout_kind(&self, _editor: &Editor) -> Option<InputLayoutKind> {
+        Some(InputLayoutKind::NormalCommand)
     }
 }

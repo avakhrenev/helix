@@ -3,7 +3,7 @@ mod query;
 
 use crate::{
     alt,
-    compositor::{self, Component, Compositor, Context, Event, EventResult},
+    compositor::{self, Component, Compositor, Context, Event, EventResult, InputLayoutKind},
     ctrl, key, shift,
     ui::{
         self,
@@ -456,6 +456,11 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     pub fn with_history_register(mut self, history_register: Option<char>) -> Self {
         self.prompt.with_history_register(history_register);
+        self
+    }
+
+    pub fn with_text_layout(mut self, use_text_layout: bool) -> Self {
+        self.prompt.set_use_text_layout(use_text_layout);
         self
     }
 
@@ -1238,6 +1243,10 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
 
     fn id(&self) -> Option<&'static str> {
         Some(ID)
+    }
+
+    fn input_layout_kind(&self, editor: &Editor) -> Option<InputLayoutKind> {
+        self.prompt.input_layout_kind(editor)
     }
 }
 impl<T: 'static + Send + Sync, D> Drop for Picker<T, D> {

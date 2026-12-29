@@ -21,10 +21,11 @@ use tui::backend::Backend;
 
 use crate::{
     args::Args,
-    compositor::{Compositor, Event},
+    compositor::{Compositor, Event, InputLayoutKind},
     config::Config,
     handlers,
     job::Jobs,
+    keyboard_layout::KeyboardLayoutManager,
     keymap::Keymaps,
     ui::{self, overlay::overlaid},
 };
@@ -79,6 +80,7 @@ pub struct Application {
     lsp_progress: LspProgressMap,
 
     theme_mode: Option<theme::Mode>,
+    keyboard_layout: KeyboardLayoutManager,
 }
 
 #[cfg(feature = "integration")]
@@ -244,6 +246,10 @@ impl Application {
         ])
         .context("build signal handler")?;
 
+        let initial_layout_kind = compositor.input_layout_kind(&editor);
+        let keyboard_layout =
+            KeyboardLayoutManager::new(&config.load().editor.keyboard_layout, initial_layout_kind);
+
         let app = Self {
             compositor,
             terminal,
@@ -253,6 +259,7 @@ impl Application {
             jobs,
             lsp_progress: LspProgressMap::new(),
             theme_mode,
+            keyboard_layout,
         };
 
         Ok(app)
@@ -330,6 +337,7 @@ impl Application {
                     if let Some(job) = self.jobs.handle_callback(&mut self.editor, &mut self.compositor, Ok(Some(callback))) {
                         self.jobs.add(job);
                     }
+                    self.keyboard_layout.sync_context(self.compositor.input_layout_kind(&self.editor));
                     self.render().await;
                 }
                 Some(msg) = self.jobs.status_messages.recv() => {
@@ -347,6 +355,7 @@ impl Application {
                     if let Some(job) = self.jobs.handle_callback(&mut self.editor, &mut self.compositor, callback) {
                         self.jobs.add(job);
                     }
+                    self.keyboard_layout.sync_context(self.compositor.input_layout_kind(&self.editor));
                     self.render().await;
                 }
                 event = self.editor.wait_event() => {
@@ -405,6 +414,10 @@ impl Application {
         // Update all the relevant members in the editor after updating
         // the configuration.
         self.editor.refresh_config(&old_editor_config);
+        self.keyboard_layout.reconfigure(
+            &self.config.load().editor.keyboard_layout,
+            self.compositor.input_layout_kind(&self.editor),
+        );
 
         // reset view position in case softwrap was enabled/disabled
         let scrolloff = self.editor.config().scrolloff;
@@ -515,6 +528,7 @@ impl Application {
     pub async fn handle_signals(&mut self, signal: i32) -> bool {
         match signal {
             signal::SIGTSTP => {
+                self.keyboard_layout.on_suspend();
                 self.restore_term().unwrap();
 
                 // SAFETY:
@@ -559,6 +573,8 @@ impl Application {
                 let area = self.terminal.size();
                 self.compositor.resize(area);
                 self.terminal.clear().expect("couldn't clear terminal");
+                self.keyboard_layout
+                    .on_resume(self.compositor.input_layout_kind(&self.editor));
 
                 self.render().await;
             }
@@ -567,6 +583,7 @@ impl Application {
                 self.render().await;
             }
             signal::SIGTERM | signal::SIGINT => {
+                self.keyboard_layout.shutdown_sync();
                 self.restore_term().unwrap();
                 return false;
             }
@@ -722,11 +739,59 @@ impl Application {
                     .handle_event(&Event::Resize(cols, rows), &mut cx)
             }
             #[cfg(not(windows))]
-            // Ignore keyboard release events.
+            // Ignore keyboard release events and standalone modifier/lock key presses
+            // (emitted when REPORT_ALL_KEYS_AS_ESCAPE_CODES is enabled).
             termina::Event::Key(termina::event::KeyEvent {
                 kind: termina::event::KeyEventKind::Release,
                 ..
+            })
+            | termina::Event::Key(termina::event::KeyEvent {
+                code:
+                    termina::event::KeyCode::Modifier(_)
+                    | termina::event::KeyCode::CapsLock
+                    | termina::event::KeyCode::NumLock
+                    | termina::event::KeyCode::ScrollLock,
+                ..
             }) => false,
+            #[cfg(not(windows))]
+            termina::Event::Key(mut key) => {
+                let layout_kind = self.compositor.input_layout_kind(cx.editor);
+                if let Some(base_ch) = key.base_layout_key {
+                    let use_base = match layout_kind {
+                        InputLayoutKind::NormalCommand => true,
+                        InputLayoutKind::CommandPrompt
+                        | InputLayoutKind::TextInput
+                        | InputLayoutKind::TextCharMotion => {
+                            let mods = key.modifiers
+                                & (termina::event::Modifiers::CONTROL
+                                    | termina::event::Modifiers::ALT);
+                            mods == termina::event::Modifiers::CONTROL
+                                || mods == termina::event::Modifiers::ALT
+                        }
+                    };
+                    if use_base {
+                        key.code = termina::event::KeyCode::Char(base_ch);
+                    }
+                }
+                let ev: Event = termina::Event::Key(key).into();
+                let redraw = self.compositor.handle_event(&ev, &mut cx);
+                self.keyboard_layout
+                    .sync_context(self.compositor.input_layout_kind(cx.editor));
+                redraw
+            }
+            #[cfg(not(windows))]
+            termina::Event::FocusIn => {
+                let redraw = self.compositor.handle_event(&Event::FocusGained, &mut cx);
+                self.keyboard_layout
+                    .on_focus_gained(self.compositor.input_layout_kind(cx.editor));
+                redraw
+            }
+            #[cfg(not(windows))]
+            termina::Event::FocusOut => {
+                let redraw = self.compositor.handle_event(&Event::FocusLost, &mut cx);
+                self.keyboard_layout.on_focus_lost();
+                redraw
+            }
             #[cfg(not(windows))]
             termina::Event::Csi(csi::Csi::Mode(csi::Mode::ReportTheme(mode))) => {
                 let config = self.config.load();
@@ -766,7 +831,12 @@ impl Application {
             }) => false,
             #[cfg(not(windows))]
             event if event.is_escape() => false,
-            event => self.compositor.handle_event(&event.into(), &mut cx),
+            event => {
+                let redraw = self.compositor.handle_event(&event.into(), &mut cx);
+                self.keyboard_layout
+                    .sync_context(self.compositor.input_layout_kind(cx.editor));
+                redraw
+            }
         };
 
         if should_redraw && !self.editor.should_close() {
@@ -1345,6 +1415,8 @@ impl Application {
     }
 
     pub async fn close(&mut self) -> Vec<anyhow::Error> {
+        self.keyboard_layout.shutdown_sync();
+
         // [NOTE] we intentionally do not return early for errors because we
         //        want to try to run as much cleanup as we can, regardless of
         //        errors along the way

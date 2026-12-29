@@ -435,6 +435,43 @@ pub struct Config {
     pub buffer_picker: BufferPickerConfig,
     /// Workspace-trust configuration.
     pub workspace_trust: WorkspaceTrustConfig,
+    /// Automatic OS keyboard layout switching configuration.
+    pub keyboard_layout: KeyboardLayoutConfig,
+}
+
+/// User-facing configuration for `[editor.keyboard-layout]`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct KeyboardLayoutConfig {
+    /// Enable automatic OS keyboard layout switching on mode, prompt, and focus changes.
+    pub enable: bool,
+    /// Layout identifier to force in Normal and command modes (e.g. `"0"` on KDE Plasma
+    /// or `"com.apple.keylayout.ABC"` on macOS).
+    pub normal: Option<String>,
+    /// Optional command run once on startup to resolve the Normal layout identifier
+    /// (first trimmed line of stdout). Falls back to `normal` if empty or failing.
+    pub normal_command: Vec<String>,
+    /// Command that prints the currently active OS layout identifier to stdout.
+    pub get_command: Vec<String>,
+    /// Command that switches the OS layout; the target layout identifier is appended
+    /// as the final argument.
+    pub set_command: Vec<String>,
+    /// Automatically disable OS layout switching when running inside an SSH session
+    /// (`SSH_CONNECTION` or `SSH_TTY` set). Defaults to `true`.
+    pub disable_over_ssh: bool,
+}
+
+impl Default for KeyboardLayoutConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            normal: None,
+            normal_command: Vec::new(),
+            get_command: Vec::new(),
+            set_command: Vec::new(),
+            disable_over_ssh: true,
+        }
+    }
 }
 
 /// User-facing configuration for `[editor.workspace-trust]`.
@@ -1216,6 +1253,7 @@ impl Default for Config {
             kitty_keyboard_protocol: Default::default(),
             buffer_picker: BufferPickerConfig::default(),
             workspace_trust: WorkspaceTrustConfig::default(),
+            keyboard_layout: KeyboardLayoutConfig::default(),
         }
     }
 }

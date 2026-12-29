@@ -1,6 +1,6 @@
 use crate::{
     commands::{self, OnKeyCallback, OnKeyCallbackKind},
-    compositor::{Component, Context, Event, EventResult},
+    compositor::{Component, Context, Event, EventResult, InputLayoutKind},
     events::{OnModeSwitch, PostCommand},
     handlers::completion::CompletionItem,
     key,
@@ -1451,7 +1451,14 @@ impl EditorView {
         event: KeyEvent,
     ) -> bool {
         if let Some((on_next_key, kind_)) = self.on_next_key.take() {
-            if kind == kind_ {
+            let matches = match (kind, kind_) {
+                (
+                    OnKeyCallbackKind::PseudoPending,
+                    OnKeyCallbackKind::PseudoPending | OnKeyCallbackKind::PseudoPendingText,
+                ) => true,
+                (a, b) => a == b,
+            };
+            if matches {
                 on_next_key(ctx, event);
                 true
             } else {
@@ -1571,7 +1578,10 @@ impl Component for EditorView {
 
                 self.on_next_key = cx.on_next_key_callback.take();
                 match self.on_next_key {
-                    Some((_, OnKeyCallbackKind::PseudoPending)) => self.pseudo_pending.push(key),
+                    Some((
+                        _,
+                        OnKeyCallbackKind::PseudoPending | OnKeyCallbackKind::PseudoPendingText,
+                    )) => self.pseudo_pending.push(key),
                     _ => self.pseudo_pending.clear(),
                 }
 
@@ -1766,6 +1776,19 @@ impl Component for EditorView {
             // Native cursor: always use the terminal cursor for the main (primary) cursor.
             // Secondary cursors are still rendered visually via highlight spans.
             cursor => cursor,
+        }
+    }
+
+    fn input_layout_kind(&self, editor: &Editor) -> Option<InputLayoutKind> {
+        if editor.mode() == Mode::Insert {
+            Some(InputLayoutKind::TextInput)
+        } else if matches!(
+            self.on_next_key,
+            Some((_, OnKeyCallbackKind::PseudoPendingText))
+        ) {
+            Some(InputLayoutKind::TextCharMotion)
+        } else {
+            Some(InputLayoutKind::NormalCommand)
         }
     }
 }

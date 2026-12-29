@@ -68,7 +68,9 @@ enum KittyKeyboardSupport {
     Some,
     /// The terminal only supports some of the flags we require.
     Partial,
-    /// The terminal supports all flags require.
+    /// The terminal supports basic flags (disambiguate + alternate keys).
+    Basic,
+    /// The terminal supports full flags (including all keys as escape codes + associated text).
     Full,
 }
 
@@ -307,32 +309,26 @@ impl TerminaBackend {
     }
 
     fn enable_extensions(&mut self) -> io::Result<()> {
-        const KEYBOARD_FLAGS: csi::KittyKeyboardFlags =
+        const BASIC_KEYBOARD_FLAGS: csi::KittyKeyboardFlags =
             csi::KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES
                 .union(csi::KittyKeyboardFlags::REPORT_ALTERNATE_KEYS);
+        const FULL_KEYBOARD_FLAGS: csi::KittyKeyboardFlags = BASIC_KEYBOARD_FLAGS
+            .union(csi::KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES)
+            .union(csi::KittyKeyboardFlags::REPORT_ASSOCIATED_TEXT);
 
-        match self.capabilities.kitty_keyboard {
-            KittyKeyboardSupport::None | KittyKeyboardSupport::Partial => (),
-            KittyKeyboardSupport::Full => {
+        let try_push_flags =
+            |terminal: &mut PlatformTerminal,
+             requested: csi::KittyKeyboardFlags|
+             -> io::Result<bool> {
                 write!(
-                    self.terminal,
-                    "{}",
-                    Csi::Keyboard(csi::Keyboard::PushFlags(KEYBOARD_FLAGS))
-                )?;
-            }
-            KittyKeyboardSupport::Some => {
-                write!(
-                    self.terminal,
+                    terminal,
                     "{}{}",
-                    // Enable the flags we need.
-                    Csi::Keyboard(csi::Keyboard::PushFlags(KEYBOARD_FLAGS)),
-                    // Then request the current flags. We need to check if the terminal enabled
-                    // all of the flags we require.
+                    Csi::Keyboard(csi::Keyboard::PushFlags(requested)),
                     Csi::Keyboard(csi::Keyboard::QueryFlags),
                 )?;
-                self.terminal.flush()?;
+                terminal.flush()?;
 
-                let event = self.terminal.read(|event| {
+                let event = terminal.read(|event| {
                     matches!(
                         event,
                         Event::Csi(Csi::Keyboard(csi::Keyboard::ReportFlags(_)))
@@ -341,20 +337,46 @@ impl TerminaBackend {
                 let Event::Csi(Csi::Keyboard(csi::Keyboard::ReportFlags(flags))) = event else {
                     unreachable!();
                 };
-                if flags != KEYBOARD_FLAGS {
-                    log::info!("Turning off enhanced keyboard support because the terminal enabled different flags. Requested {KEYBOARD_FLAGS:?} but got {flags:?}");
-                    write!(
-                        self.terminal,
-                        "{}",
-                        Csi::Keyboard(csi::Keyboard::PopFlags(1))
-                    )?;
-                    self.terminal.flush()?;
-                    self.capabilities.kitty_keyboard = KittyKeyboardSupport::Partial;
+                if flags == requested {
+                    Ok(true)
                 } else {
+                    log::debug!("Terminal did not enable all requested keyboard flags. Requested {requested:?} but got {flags:?}");
+                    write!(terminal, "{}", Csi::Keyboard(csi::Keyboard::PopFlags(1)))?;
+                    terminal.flush()?;
+                    Ok(false)
+                }
+            };
+
+        match self.capabilities.kitty_keyboard {
+            KittyKeyboardSupport::None | KittyKeyboardSupport::Partial => (),
+            KittyKeyboardSupport::Basic => {
+                write!(
+                    self.terminal,
+                    "{}",
+                    Csi::Keyboard(csi::Keyboard::PushFlags(BASIC_KEYBOARD_FLAGS))
+                )?;
+            }
+            KittyKeyboardSupport::Full => {
+                write!(
+                    self.terminal,
+                    "{}",
+                    Csi::Keyboard(csi::Keyboard::PushFlags(FULL_KEYBOARD_FLAGS))
+                )?;
+            }
+            KittyKeyboardSupport::Some => {
+                if try_push_flags(&mut self.terminal, FULL_KEYBOARD_FLAGS)? {
                     log::debug!(
-                        "The terminal fully supports the requested keyboard enhancement flags"
+                        "The terminal fully supports enhanced keyboard flags with base-layout key reporting"
                     );
                     self.capabilities.kitty_keyboard = KittyKeyboardSupport::Full;
+                } else if try_push_flags(&mut self.terminal, BASIC_KEYBOARD_FLAGS)? {
+                    log::debug!(
+                        "The terminal supports basic enhanced keyboard flags (disambiguate + alternate keys)"
+                    );
+                    self.capabilities.kitty_keyboard = KittyKeyboardSupport::Basic;
+                } else {
+                    log::info!("Turning off enhanced keyboard support because the terminal does not support the required flags");
+                    self.capabilities.kitty_keyboard = KittyKeyboardSupport::Partial;
                 }
             }
         }
@@ -368,7 +390,10 @@ impl TerminaBackend {
     }
 
     fn disable_extensions(&mut self) -> io::Result<()> {
-        if self.capabilities.kitty_keyboard == KittyKeyboardSupport::Full {
+        if matches!(
+            self.capabilities.kitty_keyboard,
+            KittyKeyboardSupport::Basic | KittyKeyboardSupport::Full
+        ) {
             write!(
                 self.terminal,
                 "{}",

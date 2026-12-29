@@ -5,7 +5,7 @@ use helix_view::{
 };
 use tui::buffer::Buffer;
 
-use crate::compositor::{Component, Context, Event, EventResult};
+use crate::compositor::{Component, Context, Event, EventResult, InputLayoutKind};
 
 pub const FULL_OVERLAID_MAX_WIDTH: u16 = 200;
 
@@ -81,5 +81,9 @@ impl<T: Component + 'static> Component for Overlay<T> {
 
     fn id(&self) -> Option<&'static str> {
         self.content.id()
+    }
+
+    fn input_layout_kind(&self, editor: &Editor) -> Option<InputLayoutKind> {
+        self.content.input_layout_kind(editor)
     }
 }
