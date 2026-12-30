@@ -465,14 +465,43 @@ pub struct KeyboardLayoutConfig {
 
 impl Default for KeyboardLayoutConfig {
     fn default() -> Self {
-        Self {
+        let mut config = Self {
             enable: false,
             normal: None,
             normal_command: Vec::new(),
             get_command: Vec::new(),
             set_command: Vec::new(),
             disable_over_ssh: true,
-        }
+        };
+
+        let (normal, script) = if cfg!(target_os = "macos") {
+            (
+                "com.apple.keylayout.ABC",
+                include_str!("keyboard-layout/macos.sh"),
+            )
+        } else if cfg!(target_os = "linux")
+            && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+                desktop
+                    .split(':')
+                    .any(|name| name.eq_ignore_ascii_case("KDE"))
+            })
+        {
+            ("0", include_str!("keyboard-layout/kde.sh"))
+        } else {
+            return config;
+        };
+
+        let command = |action: &str| {
+            ["sh", "-c", script, "hx-keyboard-layout", action]
+                .map(str::to_owned)
+                .into()
+        };
+        config.enable = true;
+        config.normal = Some(normal.to_owned());
+        config.normal_command = command("normal");
+        config.get_command = command("get");
+        config.set_command = command("set");
+        config
     }
 }
 
@@ -838,7 +867,8 @@ impl<'de> Deserialize<'de> for CursorShapeConfig {
         D: Deserializer<'de>,
     {
         let m = HashMap::<Mode, CursorKind>::deserialize(deserializer)?;
-        let into_cursor = |mode: Mode| m.get(&mode).copied().unwrap_or_default();
+        let defaults = Self::default();
+        let into_cursor = |mode: Mode| m.get(&mode).copied().unwrap_or(defaults.from_mode(mode));
         Ok(CursorShapeConfig([
             into_cursor(Mode::Normal),
             into_cursor(Mode::Select),
@@ -871,7 +901,7 @@ impl std::ops::Deref for CursorShapeConfig {
 
 impl Default for CursorShapeConfig {
     fn default() -> Self {
-        Self([CursorKind::Block; 3])
+        Self([CursorKind::Native, CursorKind::Underline, CursorKind::Bar])
     }
 }
 
@@ -1199,7 +1229,7 @@ impl Default for Config {
             } else {
                 vec!["sh".to_owned(), "-c".to_owned()]
             },
-            line_number: LineNumber::Absolute,
+            line_number: LineNumber::Relative,
             cursorline: false,
             cursorcolumn: false,
             gutters: GutterConfig::default(),

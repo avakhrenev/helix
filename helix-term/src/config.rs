@@ -233,6 +233,17 @@ mod tests {
     }
 
     #[test]
+    fn partial_cursor_shape_config_inherits_mode_defaults() {
+        use helix_view::graphics::CursorKind;
+
+        let config = Config::load_test("[editor.cursor-shape]\ninsert = \"block\"");
+        let shape = config.editor.cursor_shape;
+        assert_eq!(shape.from_mode(Mode::Insert), CursorKind::Block);
+        assert_eq!(shape.from_mode(Mode::Normal), CursorKind::Native);
+        assert_eq!(shape.from_mode(Mode::Select), CursorKind::Underline);
+    }
+
+    #[test]
     fn scalar_mode_keymap_is_config_error() {
         let toml = "[keys]\nnormal = \"no_op\"\n".to_string();
         assert!(matches!(

@@ -13,6 +13,9 @@ light = "catppuccin_latte"
 # fallback = "catppuccin_frappe"
 ```
 
+The fork defaults to `gruvbox_dark_hard` on true-color terminals and
+`base16_default` on other terminals.
+
 ## Creating a theme
 
 Create a file with the name of your theme as the file name (i.e `mytheme.toml`) and place it in your `themes` directory (i.e `~/.config/helix/themes` or `%AppData%\helix\themes` on Windows). The directory might have to be created beforehand.

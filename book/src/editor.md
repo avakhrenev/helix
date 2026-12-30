@@ -24,6 +24,7 @@
 - [`[editor.inline-diagnostics]` Section](#editorinline-diagnostics-section)
 - [`[editor.word-completion]` Section](#editorword-completion-section)
 - [`[editor.workspace-trust]` Section](#editorworkspace-trust-section)
+- [`[editor.keyboard-layout]` Section](#editorkeyboard-layout-section)
 
 ### `[editor]` Section
 
@@ -36,7 +37,7 @@
 | `default-yank-register` | Default register used for yank/paste | `'"'` |
 | `scroll-lines` | Number of lines to scroll per scroll wheel step | `3` |
 | `shell` | Shell to use when running external commands | Unix: `["sh", "-c"]`<br/>Windows: `["cmd", "/C"]` |
-| `line-number` | Line number display: `absolute` simply shows each line's number, while `relative` shows the distance from the current line. When unfocused or in insert mode, `relative` will still show absolute line numbers | `"absolute"` |
+| `line-number` | Line number display: `absolute` simply shows each line's number, while `relative` shows the distance from the current line. When unfocused or in insert mode, `relative` will still show absolute line numbers | `"relative"` |
 | `cursorline` | Highlight all lines with a cursor | `false` |
 | `cursorcolumn` | Highlight all columns with a cursor | `false` |
 | `continue-comments` | if helix should automatically add a line comment token if you create a new line inside a comment. | `true` |
@@ -193,9 +194,9 @@ The `native` option uses the terminal's default cursor shape as configured by th
 
 | Key      | Description                                | Default   |
 | ---      | -----------                                | -------   |
-| `normal` | Cursor shape in [normal mode][normal mode] | `"block"` |
-| `insert` | Cursor shape in [insert mode][insert mode] | `"block"` |
-| `select` | Cursor shape in [select mode][select mode] | `"block"` |
+| `normal` | Cursor shape in [normal mode][normal mode] | `"native"` |
+| `insert` | Cursor shape in [insert mode][insert mode] | `"bar"` |
+| `select` | Cursor shape in [select mode][select mode] | `"underline"` |
 
 [normal mode]: ./keymap.md#normal-mode
 [insert mode]: ./keymap.md#insert-mode
@@ -568,3 +569,12 @@ level = "servers"
 # under a matching path. `~` and environment variables are expanded.
 trusted = ["~/src/github.com/me/*"]
 ```
+
+### `[editor.keyboard-layout]` Section
+
+Automatic keyboard-layout switching defaults to enabled on macOS and KDE Plasma.
+macOS uses `macism` from `PATH` and prefers the ABC layout when it is available.
+Plasma uses `busctl` and `jq` from `PATH` and prefers the US layout, with layout
+index `0` as a fallback. Switching is disabled over SSH by default.
+
+Set `enable = false` in this table to turn off switching.

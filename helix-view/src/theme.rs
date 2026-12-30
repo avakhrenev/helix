@@ -251,7 +251,8 @@ impl Loader {
 
     pub fn default_theme(&self, true_color: bool) -> Theme {
         if true_color {
-            self.default()
+            self.load("gruvbox_dark_hard")
+                .unwrap_or_else(|_| self.default())
         } else {
             self.base16_default()
         }
