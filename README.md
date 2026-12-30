@@ -8,13 +8,21 @@
 </picture>
 </h1>
 
-[![Build status](https://github.com/helix-editor/helix/actions/workflows/build.yml/badge.svg)](https://github.com/helix-editor/helix/actions)
-[![GitHub Release](https://img.shields.io/github/v/release/helix-editor/helix)](https://github.com/helix-editor/helix/releases/latest)
-[![Documentation](https://shields.io/badge/-documentation-452859)](https://docs.helix-editor.com/)
-[![GitHub contributors](https://img.shields.io/github/contributors/helix-editor/helix)](https://github.com/helix-editor/helix/graphs/contributors)
-[![Matrix Space](https://img.shields.io/matrix/helix-community:matrix.org)](https://matrix.to/#/#helix-community:matrix.org)
-
 </div>
+
+Personal fork of [Helix](https://github.com/helix-editor/helix) packaged as self-contained portable bundles (`x86_64-linux`, `aarch64-linux`, `aarch64-darwin`), so `hx` is ready on any internet-connected machine to navigate servers and edit files without system-wide installs.
+
+With `curl`:
+
+```sh
+eval "$(curl -fsSL https://g.obal.dev/hx)"
+```
+
+With `wget`:
+
+```sh
+eval "$(wget -qO- https://g.obal.dev/hx)"
+```
 
 ![Screenshot](./screenshot.png)
 
