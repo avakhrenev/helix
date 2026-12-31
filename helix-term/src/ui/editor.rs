@@ -8,7 +8,9 @@ use crate::{
     ui::{
         document::{render_document, LinePos, TextRenderer},
         statusline,
-        text_decorations::{self, Decoration, DecorationManager, InlineDiagnostics, InlineDiff},
+        text_decorations::{
+            self, BlameGutter, Decoration, DecorationManager, InlineDiagnostics, InlineDiff,
+        },
         Completion, ProgressSpinners,
     },
 };
@@ -736,6 +738,19 @@ impl EditorView {
 
         let mut offset = 0;
 
+        let blame_width = view.blame_gutter_width(doc);
+        if blame_width > 0 {
+            decoration_manager.add_decoration(BlameGutter::new(
+                doc,
+                view,
+                theme,
+                viewport.x + offset,
+                blame_width,
+                is_focused,
+            ));
+            offset += blame_width;
+        }
+
         let gutter_style = theme.get("ui.gutter");
         let gutter_selected_style = theme.get("ui.gutter.selected");
         let gutter_style_virtual = theme.get("ui.gutter.virtual");
@@ -1289,6 +1304,19 @@ impl EditorView {
                     self.focus_view(editor, view_id);
 
                     let (view, doc) = current!(cxt.editor);
+
+                    let blame_width = view.blame_gutter_width(doc) as usize;
+                    if blame_width > 0 && coords.col < blame_width {
+                        if let Some(char_idx) =
+                            view.pos_at_visual_coords(doc, coords.row as u16, 0, true)
+                        {
+                            doc.set_selection(view_id, Selection::point(char_idx));
+                            cxt.editor.ensure_cursor_in_view(view_id);
+                            commands::git_blame_show(cxt);
+                            return EventResult::Consumed(None);
+                        }
+                        return EventResult::Consumed(None);
+                    }
 
                     let Some(path) = doc.path().map(ToOwned::to_owned) else {
                         return EventResult::Ignored(None);

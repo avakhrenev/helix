@@ -1,8 +1,10 @@
+pub(crate) mod blame;
 pub(crate) mod dap;
 pub(crate) mod lsp;
 pub(crate) mod syntax;
 pub(crate) mod typed;
 
+pub(crate) use blame::*;
 pub use dap::*;
 use futures_util::FutureExt;
 use helix_event::status;
@@ -632,6 +634,13 @@ impl MappableCommand {
         goto_prev_tabstop, "Goto next snippet placeholder",
         rotate_selections_first, "Make the first selection your primary one",
         rotate_selections_last, "Make the last selection your primary one",
+        git_blame_toggle, "Toggle git blame gutter",
+        git_blame_show, "Show blamed commit details for current line",
+        git_blame_parent, "Annotate parent revision of current line's commit",
+        git_blame_child, "Return to next newer revision in blame history",
+        git_blame_reset, "Reset blame annotation to HEAD",
+        diff_preview_hunk, "Preview diff hunk under cursor",
+        diff_inline_toggle, "Toggle inline diff rendering",
     );
 }
 
@@ -733,6 +742,18 @@ impl PartialEq for MappableCommand {
             ) => first_name == second_name,
             _ => false,
         }
+    }
+}
+
+fn diff_preview_hunk(cx: &mut Context) {
+    if let Err(err) = typed::diff_preview_hunk_impl(cx.editor, cx.jobs) {
+        cx.editor.set_error(err.to_string());
+    }
+}
+
+fn diff_inline_toggle(cx: &mut Context) {
+    if let Err(err) = typed::diff_inline_toggle_impl(cx.editor) {
+        cx.editor.set_error(err.to_string());
     }
 }
 

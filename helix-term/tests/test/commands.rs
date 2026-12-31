@@ -1238,8 +1238,8 @@ async fn diff_base_inline_and_preview_hunk() -> anyhow::Result<()> {
                 Some(":diff<minus>base main...HEAD<ret>"),
                 Some(&|app| {
                     assert_eq!(
-                        app.editor.diff_providers.diff_base().as_deref(),
-                        Some("main...HEAD")
+                        app.editor.diff_providers.diff_base(),
+                        helix_vcs::DiffBase::Rev("main...HEAD".into())
                     );
                     let status = app.editor.get_status().unwrap().0.as_ref();
                     assert!(
@@ -1280,13 +1280,183 @@ async fn diff_base_inline_and_preview_hunk() -> anyhow::Result<()> {
                 }),
             ),
             (
-                Some("<esc>:diff<minus>base reset<ret>"),
+                Some("<esc>:diff<minus>base staged<ret>"),
                 Some(&|app| {
-                    assert_eq!(app.editor.diff_providers.diff_base(), None);
+                    assert_eq!(
+                        app.editor.diff_providers.diff_base(),
+                        helix_vcs::DiffBase::Staged
+                    );
+                }),
+            ),
+            (
+                Some(":diff<minus>base unstaged<ret>"),
+                Some(&|app| {
+                    assert_eq!(
+                        app.editor.diff_providers.diff_base(),
+                        helix_vcs::DiffBase::Unstaged
+                    );
+                }),
+            ),
+            (
+                Some(":diff<minus>base reset<ret>"),
+                Some(&|app| {
+                    assert_eq!(
+                        app.editor.diff_providers.diff_base(),
+                        helix_vcs::DiffBase::Head
+                    );
                     assert_eq!(
                         app.editor.get_status().unwrap().0.as_ref(),
                         "Diff base reset to HEAD"
                     );
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_blame_toggle_show_parent_child_and_dirty_mapping() -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::process::Command;
+
+    let repo_dir = tempfile::tempdir()?;
+    let run_git = |args: &[&str], author: &str, date: &str| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo_dir.path())
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env("GIT_TERMINAL_PROMPT", "false")
+            .env("GIT_AUTHOR_NAME", author)
+            .env("GIT_AUTHOR_EMAIL", "test@helix.org")
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_NAME", author)
+            .env("GIT_COMMITTER_EMAIL", "test@helix.org")
+            .env("GIT_COMMITTER_DATE", date)
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
+            .env("GIT_CONFIG_VALUE_0", "false")
+            .env("GIT_CONFIG_KEY_1", "init.defaultBranch")
+            .env("GIT_CONFIG_VALUE_1", "main")
+            .output()
+            .expect("git command should execute");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_git(&["init"], "Alice", "2024-01-01 00:00:00 +0000");
+
+    let file_path = repo_dir.path().join("blame_demo.txt");
+    std::fs::File::create(&file_path)?.write_all(b"line0\nline1_v1\nline2\n")?;
+    run_git(&["add", "-A"], "Alice", "2024-01-01 00:00:00 +0000");
+    run_git(
+        &["commit", "-m", "first commit"],
+        "Alice",
+        "2024-01-01 00:00:00 +0000",
+    );
+
+    std::fs::File::create(&file_path)?.write_all(b"line0\nline1_v2\nline2\n")?;
+    run_git(&["add", "-A"], "Bob", "2025-05-01 00:00:00 +0000");
+    run_git(
+        &["commit", "-m", "second commit"],
+        "Bob",
+        "2025-05-01 00:00:00 +0000",
+    );
+
+    let mut app = helpers::AppBuilder::new()
+        .with_file(&file_path, None)
+        .build()?;
+
+    test_key_sequences(
+        &mut app,
+        vec![
+            // Space B toggles blame gutter on and loads HEAD blame.
+            (
+                Some("<space>B"),
+                Some(&|app| {
+                    let (view, doc) = helix_view::current_ref!(app.editor);
+                    assert!(view.show_blame);
+                    let info = doc.blame().info().expect("HEAD blame should be loaded");
+                    assert!(info.is_head);
+                    assert_eq!(info.lines.len(), 3);
+                    let (_, _, c0) = doc
+                        .blame()
+                        .resolve_line(doc.version(), doc.text(), 0)
+                        .unwrap();
+                    let (_, _, c1) = doc
+                        .blame()
+                        .resolve_line(doc.version(), doc.text(), 1)
+                        .unwrap();
+                    assert_eq!(c0.author, "Alice");
+                    assert_eq!(c1.author, "Bob");
+                }),
+            ),
+            // Move to line 1 (Bob's commit) and open commit peek popup via Space v s.
+            (
+                Some("j<space>vs"),
+                Some(&|app| {
+                    if let Some((msg, severity)) = app.editor.get_status() {
+                        assert_ne!(
+                            severity,
+                            &helix_core::diagnostic::Severity::Error,
+                            "unexpected error status: {msg}"
+                        );
+                    }
+                }),
+            ),
+            // Close popup and step back to parent commit via Space v p.
+            (
+                Some("<esc><space>vp"),
+                Some(&|app| {
+                    let (view, doc) = helix_view::current_ref!(app.editor);
+                    assert!(view.show_blame);
+                    let info = doc.blame().info().expect("parent blame should be loaded");
+                    assert!(!info.is_head);
+                    assert!(doc.blame().can_step_forward());
+                    let (_, c1) = info.line_commit(1).unwrap();
+                    assert_eq!(c1.author, "Alice");
+                }),
+            ),
+            // Step forward back to HEAD via Space v n.
+            (
+                Some("<space>vn"),
+                Some(&|app| {
+                    let (_, doc) = helix_view::current_ref!(app.editor);
+                    let info = doc.blame().info().unwrap();
+                    assert!(info.is_head);
+                    assert!(!doc.blame().can_step_forward());
+                }),
+            ),
+            // Edit line 1 in-memory: dirty line becomes uncommitted (None) while line 0 stays Alice.
+            (
+                Some("cdirty_edit<esc>"),
+                Some(&|app| {
+                    let (_, doc) = helix_view::current_ref!(app.editor);
+                    let (_, _, c0) = doc
+                        .blame()
+                        .resolve_line(doc.version(), doc.text(), 0)
+                        .unwrap();
+                    assert_eq!(c0.author, "Alice");
+                    assert!(doc
+                        .blame()
+                        .resolve_line(doc.version(), doc.text(), 1)
+                        .is_none());
+                }),
+            ),
+            // Space B toggles blame gutter off.
+            (
+                Some("<space>B"),
+                Some(&|app| {
+                    let (view, _) = helix_view::current_ref!(app.editor);
+                    assert!(!view.show_blame);
                 }),
             ),
         ],

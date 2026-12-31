@@ -450,6 +450,69 @@ pub mod completers {
         Vec::new()
     }
 
+    fn vcs_refs_for_current_doc(editor: &Editor) -> Vec<String> {
+        let doc = doc!(editor);
+        let cwd = doc
+            .path()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(helix_stdx::env::current_working_dir);
+        let trust_full = editor
+            .workspace_trust
+            .query(
+                doc.workspace_root(),
+                helix_loader::workspace_trust::TrustQuery::Git,
+            )
+            .is_trusted();
+        editor.diff_providers.list_refs(&cwd, trust_full)
+    }
+
+    /// Completes `:diff-base` (`:db`) modes, git refs, and merge-base shortcuts.
+    pub fn diff_base(editor: &Editor, input: &str) -> Vec<Completion> {
+        let mut candidates: Vec<String> = vec![
+            "HEAD".into(),
+            "staged".into(),
+            "unstaged".into(),
+            "index".into(),
+            "reset".into(),
+            "HEAD~1".into(),
+            "HEAD~2".into(),
+            "HEAD~3".into(),
+        ];
+
+        let refs = vcs_refs_for_current_doc(editor);
+        let include_all_merge_bases = input.contains("...");
+        for r in &refs {
+            candidates.push(r.clone());
+            if include_all_merge_bases
+                || matches!(r.as_str(), "main" | "master" | "origin/main" | "origin/master")
+            {
+                candidates.push(format!("{r}...HEAD"));
+            }
+        }
+
+        fuzzy_match(input, candidates, false)
+            .into_iter()
+            .map(|(name, _)| ((0..), Span::raw(name)))
+            .collect()
+    }
+
+    /// Completes git revisions (branches, remote branches, tags) for `:blame <rev>`.
+    pub fn vcs_revision(editor: &Editor, input: &str) -> Vec<Completion> {
+        let mut candidates: Vec<String> = vec![
+            "HEAD".into(),
+            "HEAD~1".into(),
+            "HEAD~2".into(),
+            "HEAD~3".into(),
+        ];
+        candidates.extend(vcs_refs_for_current_doc(editor));
+
+        fuzzy_match(input, candidates, false)
+            .into_iter()
+            .map(|(name, _)| ((0..), Span::raw(name)))
+            .collect()
+    }
+
     pub fn buffer(editor: &Editor, input: &str) -> Vec<Completion> {
         let names = editor.documents.values().map(|doc| {
             doc.relative_path()

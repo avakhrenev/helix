@@ -2743,14 +2743,18 @@ fn diff_base(
     args: Args,
     event: PromptEvent,
 ) -> anyhow::Result<()> {
+    use helix_vcs::DiffBase;
+
     if event != PromptEvent::Validate {
         return Ok(());
     }
 
     if args.is_empty() {
         let msg = match cx.editor.diff_providers.diff_base() {
-            Some(base) => format!("Diff base: {base}"),
-            None => "Diff base: HEAD".to_owned(),
+            DiffBase::Head => "Diff base: HEAD (worktree vs HEAD)".to_owned(),
+            DiffBase::Staged => "Diff base: staged (staged changes vs HEAD)".to_owned(),
+            DiffBase::Unstaged => "Diff base: unstaged (worktree vs git index)".to_owned(),
+            DiffBase::Rev(base) => format!("Diff base: {base}"),
         };
         cx.editor.set_status(msg);
         return Ok(());
@@ -2758,9 +2762,25 @@ fn diff_base(
 
     let rev = args[0].trim();
     if rev.is_empty() || rev == "HEAD" || rev == "reset" || rev == "default" {
-        cx.editor.diff_providers.set_diff_base(None);
+        cx.editor.diff_providers.set_diff_base(DiffBase::Head);
         cx.editor.refresh_diff_bases();
         cx.editor.set_status("Diff base reset to HEAD");
+        return Ok(());
+    }
+
+    if rev == "staged" {
+        cx.editor.diff_providers.set_diff_base(DiffBase::Staged);
+        cx.editor.refresh_diff_bases();
+        cx.editor
+            .set_status("Diff base set to staged (staged changes vs HEAD)");
+        return Ok(());
+    }
+
+    if rev == "unstaged" || rev == "index" {
+        cx.editor.diff_providers.set_diff_base(DiffBase::Unstaged);
+        cx.editor.refresh_diff_bases();
+        cx.editor
+            .set_status("Diff base set to unstaged (worktree vs git index)");
         return Ok(());
     }
 
@@ -2777,7 +2797,9 @@ fn diff_base(
         .diff_providers
         .resolve_diff_base(&cwd, rev, trust_full)?;
 
-    cx.editor.diff_providers.set_diff_base(Some(rev.to_owned()));
+    cx.editor
+        .diff_providers
+        .set_diff_base(DiffBase::Rev(rev.to_owned().into_boxed_str()));
     cx.editor.refresh_diff_bases();
     cx.editor
         .set_status(format!("Diff base set to {rev} ({resolved})"));
@@ -2792,8 +2814,14 @@ fn diff_preview_hunk(
     if event != PromptEvent::Validate {
         return Ok(());
     }
+    diff_preview_hunk_impl(cx.editor, cx.jobs)
+}
 
-    let (view, doc) = current_ref!(cx.editor);
+pub(crate) fn diff_preview_hunk_impl(
+    editor: &mut Editor,
+    jobs: &mut crate::job::Jobs,
+) -> anyhow::Result<()> {
+    let (view, doc) = current_ref!(editor);
     let Some(handle) = doc.diff_handle() else {
         bail!("Diff is not available in the current buffer")
     };
@@ -2871,7 +2899,7 @@ fn diff_preview_hunk(
         ));
         Ok(call)
     };
-    cx.jobs.callback(callback);
+    jobs.callback(callback);
 
     Ok(())
 }
@@ -2884,20 +2912,82 @@ fn diff_inline_toggle(
     if event != PromptEvent::Validate {
         return Ok(());
     }
+    diff_inline_toggle_impl(cx.editor)
+}
 
-    let mut config = cx.editor.config().deref().clone();
+pub(crate) fn diff_inline_toggle_impl(editor: &mut Editor) -> anyhow::Result<()> {
+    let mut config = editor.config().deref().clone();
     config.inline_diff = !config.inline_diff;
     let enabled = config.inline_diff;
-    cx.editor
+    editor
         .config_events
         .0
         .send(ConfigEvent::Update(Box::new(config)))?;
-    cx.editor.set_status(if enabled {
+    editor.set_status(if enabled {
         "Inline diff enabled"
     } else {
         "Inline diff disabled"
     });
     Ok(())
+}
+
+fn blame_cmd(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let rev = args
+        .first()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    crate::commands::blame::git_blame_toggle_impl(cx.editor, cx.jobs, rev)
+}
+
+fn blame_show_cmd(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::commands::blame::git_blame_show_impl(cx.editor, cx.jobs)
+}
+
+fn blame_parent_cmd(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::commands::blame::git_blame_parent_impl(cx.editor, cx.jobs)
+}
+
+fn blame_child_cmd(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::commands::blame::git_blame_child_impl(cx.editor)
+}
+
+fn blame_reset_cmd(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::commands::blame::git_blame_reset_impl(cx.editor, cx.jobs)
 }
 
 fn clear_register(
@@ -4162,9 +4252,9 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "diff-base",
         aliases: &["db"],
-        doc: "Show or set the VCS diff base revision (e.g. main, HEAD~3, main...HEAD, or reset).",
+        doc: "Show or set the VCS diff base (HEAD/reset, staged, unstaged/index, or a rev like main, HEAD~3, main...HEAD).",
         fun: diff_base,
-        completer: CommandCompleter::none(),
+        completer: CommandCompleter::positional(&[completers::diff_base]),
         signature: Signature {
             positionals: (0, Some(1)),
             ..Signature::DEFAULT
@@ -4186,6 +4276,61 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &["dit"],
         doc: "Toggle inline diff rendering (deleted virtual lines and changed-line tints).",
         fun: diff_inline_toggle,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "blame",
+        aliases: &["git-blame", "gb"],
+        doc: "Toggle the git blame gutter (or blame the current file at an optional revision).",
+        fun: blame_cmd,
+        completer: CommandCompleter::positional(&[completers::vcs_revision]),
+        signature: Signature {
+            positionals: (0, Some(1)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "blame-show",
+        aliases: &["git-blame-show", "gbs"],
+        doc: "Show commit details, changed files, and file diff for the blamed commit at cursor.",
+        fun: blame_show_cmd,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "blame-parent",
+        aliases: &["git-blame-parent", "gbp"],
+        doc: "Annotate the parent revision of the commit that introduced the current line.",
+        fun: blame_parent_cmd,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "blame-child",
+        aliases: &["git-blame-child", "gbc"],
+        doc: "Step forward to the next newer revision in blame history.",
+        fun: blame_child_cmd,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "blame-reset",
+        aliases: &["git-blame-reset", "gbr"],
+        doc: "Reset the blame annotation back to HEAD.",
+        fun: blame_reset_cmd,
         completer: CommandCompleter::none(),
         signature: Signature {
             positionals: (0, Some(0)),

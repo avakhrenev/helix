@@ -209,6 +209,7 @@ pub struct Document {
 
     diff_handle: Option<DiffHandle>,
     version_control_head: Option<Arc<ArcSwap<Box<str>>>>,
+    blame: crate::blame::DocumentBlame,
 
     // when document was used for most-recent-used buffer picker
     pub focused_at: std::time::Instant,
@@ -791,6 +792,7 @@ impl Document {
             diff_handle: None,
             config,
             version_control_head: None,
+            blame: crate::blame::DocumentBlame::default(),
             focused_at: std::time::Instant::now(),
             readonly: false,
             jump_labels: HashMap::new(),
@@ -2107,6 +2109,14 @@ impl Document {
         version_control_head: Option<Arc<ArcSwap<Box<str>>>>,
     ) {
         self.version_control_head = version_control_head;
+    }
+
+    pub fn blame(&self) -> &crate::blame::DocumentBlame {
+        &self.blame
+    }
+
+    pub fn blame_mut(&mut self) -> &mut crate::blame::DocumentBlame {
+        &mut self.blame
     }
 
     #[inline]

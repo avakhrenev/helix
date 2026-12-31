@@ -157,6 +157,8 @@ pub struct View {
     pub object_selections: Vec<((DocumentId, i32), Selection)>,
     /// all gutter-related configuration settings, used primarily for gutter rendering
     pub gutters: GutterConfig,
+    /// whether the left git-blame annotation gutter is currently shown in this view
+    pub show_blame: bool,
     // HACKS: there should really only be a global diagnostics handler (the
     // non-focused views should just not have different handling for the cursor
     // line). For that we would need accces to editor everywhere (we want to use
@@ -192,6 +194,7 @@ impl View {
             last_modified_docs: [None, None],
             object_selections: Vec::new(),
             gutters,
+            show_blame: false,
             diagnostics_handler: DiagnosticsHandler::new(),
         }
     }
@@ -219,13 +222,22 @@ impl View {
         &self.gutters.layout
     }
 
+    pub fn blame_gutter_width(&self, doc: &Document) -> u16 {
+        if self.show_blame && (doc.blame().info().is_some() || doc.blame().is_loading()) {
+            crate::blame::blame_gutter_width_for_area(self.area.width)
+        } else {
+            0
+        }
+    }
+
     pub fn gutter_offset(&self, doc: &Document) -> u16 {
-        let total_width = self
-            .gutters
-            .layout
-            .iter()
-            .map(|gutter| gutter.width(self, doc) as u16)
-            .sum();
+        let total_width = self.blame_gutter_width(doc)
+            + self
+                .gutters
+                .layout
+                .iter()
+                .map(|gutter| gutter.width(self, doc) as u16)
+                .sum::<u16>();
         if total_width < self.area.width {
             total_width
         } else {

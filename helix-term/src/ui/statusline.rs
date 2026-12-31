@@ -543,15 +543,36 @@ where
         .unwrap_or_default()
         .to_string();
 
-    if let Some(base) = context.editor.diff_providers.diff_base() {
+    let mut label = if let Some(base_label) =
+        context.editor.diff_providers.diff_base().statusline_label()
+    {
         if head.is_empty() {
-            write(context, format!("vs {base}").into());
+            base_label
         } else {
-            write(context, format!("{head} (vs {base})").into());
+            format!("{head} ({base_label})")
         }
     } else {
-        write(context, head.into());
+        head
+    };
+
+    if context.view.show_blame
+        && (context.doc.blame().info().is_some() || context.doc.blame().is_loading())
+    {
+        let blame_tag = match context.doc.blame().info() {
+            Some(info) if !info.is_head => format!("[blame @{}]", info.short_revision),
+            Some(_) => "[blame]".to_owned(),
+            None if context.doc.blame().is_loading() => "[blame…]".to_owned(),
+            None => "[blame]".to_owned(),
+        };
+        if label.is_empty() {
+            label = blame_tag;
+        } else {
+            label.push(' ');
+            label.push_str(&blame_tag);
+        }
     }
+
+    write(context, label.into());
 }
 
 fn render_register<'a, F>(context: &mut RenderContext<'a>, write: F)

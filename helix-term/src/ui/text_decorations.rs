@@ -6,9 +6,11 @@ use helix_view::editor::CursorCache;
 
 use crate::ui::document::{LinePos, TextRenderer};
 
+pub use blame::BlameGutter;
 pub use diagnostics::InlineDiagnostics;
 pub use diff::InlineDiff;
 
+mod blame;
 mod diagnostics;
 mod diff;
 
