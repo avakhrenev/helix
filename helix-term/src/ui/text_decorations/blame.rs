@@ -8,22 +8,12 @@ use helix_view::graphics::{Color, Modifier, Rect, Style};
 use helix_view::{Document, Theme, View};
 
 use crate::ui::document::{LinePos, TextRenderer};
-use crate::ui::text_decorations::Decoration;
+use crate::ui::text_decorations::{blend_rgb, Decoration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlameGroup {
     Commit(usize),
     Uncommitted,
-}
-
-fn blend_rgb(base: Color, tint: Color, alpha_num: u16, alpha_den: u16) -> Option<Color> {
-    let (Color::Rgb(br, bg, bb), Color::Rgb(tr, tg, tb)) = (base, tint) else {
-        return None;
-    };
-    let mix = |b: u8, t: u8| -> u8 {
-        ((b as u16 * (alpha_den - alpha_num) + t as u16 * alpha_num) / alpha_den) as u8
-    };
-    Some(Color::Rgb(mix(br, tr), mix(bg, tg), mix(bb, tb)))
 }
 
 /// Truncates `text` to at most `max_cols` display columns (adding `…` if truncated)

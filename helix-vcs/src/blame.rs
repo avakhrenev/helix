@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use helix_core::Rope;
-use imara_diff::{Algorithm, Diff, Hunk, InternedInput};
+use helix_core::{Rope, RopeSlice};
+use imara_diff::{Algorithm, Diff, Hunk, IndentHeuristic, IndentLevel, InternedInput, Interner};
 
 /// Metadata for a single commit referenced by blame lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,17 +76,29 @@ pub struct BlameLineMap {
 }
 
 impl BlameLineMap {
-    /// Computes the line mapping from `current` buffer lines back to `base` blamed lines.
+    /// Computes the line mapping from `current` buffer lines back to `base` blamed lines
+    /// directly over [`RopeSlice`] lines without copying either rope into a `String`.
     pub fn compute(base: &Rope, current: &Rope) -> Self {
         if base.len_bytes() == current.len_bytes() && base == current {
             return Self::default();
         }
 
-        let base_str = base.to_string();
-        let current_str = current.to_string();
-        let input = InternedInput::new(base_str.as_str(), current_str.as_str());
+        let mut input: InternedInput<RopeSlice<'_>> = InternedInput {
+            before: Vec::with_capacity(base.len_lines()),
+            after: Vec::with_capacity(current.len_lines()),
+            interner: Interner::new(base.len_lines() + current.len_lines()),
+        };
+        input.update_before(base.lines());
+        input.update_after(current.lines());
+
         let mut diff = Diff::compute(Algorithm::Histogram, &input);
-        diff.postprocess_lines(&input);
+        diff.postprocess_with(
+            &input.before,
+            &input.after,
+            IndentHeuristic::new(|token| {
+                IndentLevel::for_ascii_line(input.interner[token].bytes(), 4)
+            }),
+        );
 
         let hunks: Vec<Hunk> = diff.hunks().collect();
         let mut deltas = Vec::with_capacity(hunks.len() + 1);

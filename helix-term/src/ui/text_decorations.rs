@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 use helix_core::doc_formatter::FormattedGrapheme;
 use helix_core::Position;
 use helix_view::editor::CursorCache;
+use helix_view::graphics::Color;
 
 use crate::ui::document::{LinePos, TextRenderer};
 
@@ -11,8 +12,20 @@ pub use diagnostics::InlineDiagnostics;
 pub use diff::InlineDiff;
 
 mod blame;
-mod diagnostics;
 mod diff;
+mod diagnostics;
+
+/// Alpha-blends two RGB colors (`alpha_num / alpha_den` of `tint` over `base`).
+/// Returns `None` for non-RGB terminal palette colors so callers fall back cleanly.
+pub(crate) fn blend_rgb(base: Color, tint: Color, alpha_num: u16, alpha_den: u16) -> Option<Color> {
+    let (Color::Rgb(br, bg, bb), Color::Rgb(tr, tg, tb)) = (base, tint) else {
+        return None;
+    };
+    let mix = |b: u8, t: u8| -> u8 {
+        ((b as u16 * (alpha_den - alpha_num) + t as u16 * alpha_num) / alpha_den) as u8
+    };
+    Some(Color::Rgb(mix(br, tr), mix(bg, tg), mix(bb, tb)))
+}
 
 /// Decorations are the primary mechanism for extending the text rendering.
 ///

@@ -3,21 +3,11 @@ use helix_core::unicode::segmentation::UnicodeSegmentation;
 use helix_core::unicode::width::UnicodeWidthStr;
 use helix_core::Position;
 use helix_view::annotations::diff::{collect_diff_virtual_blocks, DiffVirtualBlock};
-use helix_view::graphics::{Color, Modifier, Rect, Style};
+use helix_view::graphics::{Modifier, Rect, Style};
 use helix_view::{Document, Theme};
 
 use crate::ui::document::{LinePos, TextRenderer};
-use crate::ui::text_decorations::Decoration;
-
-fn blend_rgb(base: Color, tint: Color, alpha_num: u16, alpha_den: u16) -> Option<Color> {
-    let (Color::Rgb(br, bg, bb), Color::Rgb(tr, tg, tb)) = (base, tint) else {
-        return None;
-    };
-    let mix = |b: u8, t: u8| -> u8 {
-        ((b as u16 * (alpha_den - alpha_num) + t as u16 * alpha_num) / alpha_den) as u8
-    };
-    Some(Color::Rgb(mix(br, tr), mix(bg, tg), mix(bb, tb)))
-}
+use crate::ui::text_decorations::{blend_rgb, Decoration};
 
 fn diff_line_bg(theme: &Theme, bg_scope: &str, fg_scope: &str, alpha_num: u16) -> Option<Style> {
     if let Some(style) = theme.try_get(bg_scope) {

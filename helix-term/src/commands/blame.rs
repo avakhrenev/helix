@@ -4,23 +4,13 @@ use anyhow::{bail, Result};
 use helix_vcs::{BlameLineMap, CommitDetails, CommitFileStatus};
 use helix_view::{current, current_ref, DocumentId, Editor, ViewId};
 
+use crate::commands::typed::doc_trust_full;
 use crate::commands::Context;
 use crate::compositor::Compositor;
 use crate::job::{self, Callback, Jobs};
 use crate::ui::{self, Popup};
 
 const MAX_POPUP_FILES: usize = 20;
-
-fn doc_trust_full(editor: &Editor) -> bool {
-    let (_, doc) = current_ref!(editor);
-    editor
-        .workspace_trust
-        .query(
-            doc.workspace_root(),
-            helix_loader::workspace_trust::TrustQuery::Git,
-        )
-        .is_trusted()
-}
 
 fn spawn_blame_load(
     editor: &mut Editor,
@@ -413,7 +403,7 @@ pub(crate) fn git_blame_reset_impl(editor: &mut Editor, jobs: &mut Jobs) -> Resu
     Ok(())
 }
 
-fn backtick_fence_for(body: &str) -> String {
+pub(crate) fn backtick_fence_for(body: &str) -> String {
     let mut max_ticks = 2usize;
     let mut run = 0usize;
     for b in body.bytes() {

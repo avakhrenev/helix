@@ -15,9 +15,27 @@ use helix_view::{
     Editor,
 };
 
-const MIN_HEIGHT: u16 = 6;
 const MAX_HEIGHT: u16 = 26;
 const MAX_WIDTH: u16 = 120;
+
+fn choose_popup_side(bias: &Open, space_above: u16, space_below: u16, desired_height: u16) -> Open {
+    match bias {
+        Open::Below => {
+            if space_below >= desired_height || space_below >= space_above {
+                Open::Below
+            } else {
+                Open::Above
+            }
+        }
+        Open::Above => {
+            if space_above >= desired_height || space_above >= space_below {
+                Open::Above
+            } else {
+                Open::Below
+            }
+        }
+    }
+}
 
 struct RenderInfo {
     area: Rect,
@@ -139,7 +157,7 @@ impl<T: Component> Popup<T> {
             .type_name()
             .starts_with("helix_term::ui::menu::Menu");
 
-        let mut render_borders = if is_menu {
+        let want_borders = if is_menu {
             editor.menu_border()
         } else {
             editor.popup_border()
@@ -149,30 +167,35 @@ impl<T: Component> Popup<T> {
         let mut rel_x = position.col as u16;
         let mut rel_y = position.row as u16;
 
-        // if there's a orientation preference, use that
-        // if we're on the top part of the screen, do below
-        // if we're on the bottom part, do above
-        let can_put_below = viewport.height > rel_y + MIN_HEIGHT;
-        let can_put_above = rel_y.checked_sub(MIN_HEIGHT).is_some();
-        let final_pos = match self.position_bias {
-            Open::Below => match can_put_below {
-                true => Open::Below,
-                false => Open::Above,
-            },
-            Open::Above => match can_put_above {
-                true => Open::Above,
-                false => Open::Below,
-            },
-        };
+        let space_above = rel_y.saturating_sub(viewport.top());
+        let space_below = viewport.bottom().saturating_sub(rel_y.saturating_add(1));
+
+        let mut max_width = viewport.width.saturating_sub(2).min(MAX_WIDTH);
+        let probe_max_h = space_above.max(space_below).min(MAX_HEIGHT);
+        let probe_borders = want_borders && probe_max_h > 3 && max_width > 3;
+        let probe_border_size = u16::from(probe_borders) * 2;
+        let (_, probe_child_height) = self
+            .contents
+            .required_size((
+                max_width.saturating_sub(probe_border_size),
+                probe_max_h.saturating_sub(probe_border_size),
+            ))
+            .expect("Component needs required_size implemented in order to be embedded in a popup");
+        let desired_height = probe_child_height
+            .saturating_add(probe_border_size)
+            .min(MAX_HEIGHT);
+
+        // Prefer the biased side when it can fit the popup (or when it has at least as much
+        // vertical room as the opposite side); otherwise flip to the side with more space.
+        let final_pos = choose_popup_side(&self.position_bias, space_above, space_below, desired_height);
 
         // compute maximum space available for child
-        let mut max_height = match final_pos {
-            Open::Above => rel_y,
-            Open::Below => viewport.height.saturating_sub(1 + rel_y),
+        let available_height = match final_pos {
+            Open::Above => space_above,
+            Open::Below => space_below,
         };
-        max_height = max_height.min(MAX_HEIGHT);
-        let mut max_width = viewport.width.saturating_sub(2).min(MAX_WIDTH);
-        render_borders = render_borders && max_height > 3 && max_width > 3;
+        let mut max_height = available_height.min(MAX_HEIGHT);
+        let render_borders = want_borders && max_height > 3 && max_width > 3;
         if render_borders {
             max_width -= 2;
             max_height -= 2;
@@ -186,10 +209,11 @@ impl<T: Component> Popup<T> {
 
         width = width.min(MAX_WIDTH);
         let height = if render_borders {
-            (child_height + 2).min(MAX_HEIGHT)
+            child_height.saturating_add(2).min(MAX_HEIGHT)
         } else {
             child_height.min(MAX_HEIGHT)
-        };
+        }
+        .min(available_height);
         if render_borders {
             width += 2;
         }
@@ -201,12 +225,12 @@ impl<T: Component> Popup<T> {
         let area = match final_pos {
             Open::Above => {
                 rel_y = rel_y.saturating_sub(height);
-                Rect::new(rel_x, rel_y, width, position.row as u16 - rel_y)
+                Rect::new(rel_x, rel_y, width, (position.row as u16).saturating_sub(rel_y))
             }
             Open::Below => {
-                rel_y += 1;
-                let y_max = viewport.bottom().min(height + rel_y);
-                Rect::new(rel_x, rel_y, width, y_max - rel_y)
+                rel_y = rel_y.saturating_add(1);
+                let y_max = viewport.bottom().min(rel_y.saturating_add(height));
+                Rect::new(rel_x, rel_y, width, y_max.saturating_sub(rel_y))
             }
         };
         RenderInfo {
@@ -343,7 +367,7 @@ impl<T: Component> Component for Popup<T> {
         let border = usize::from(render_borders);
 
         let max_offset = child_height.saturating_sub(inner.height) as usize;
-        let half_page_size = (inner.height / 2) as usize;
+        let half_page_size = (inner.height / 2).max(1) as usize;
         let scroll = max_offset.min(self.scroll_half_pages * half_page_size);
         self.scroll_half_pages = scroll
             .checked_div(half_page_size)
@@ -386,5 +410,38 @@ impl<T: Component> Component for Popup<T> {
 
     fn id(&self) -> Option<&'static str> {
         Some(self.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_flips_above_near_bottom_for_tall_content_but_stays_below_when_it_fits() {
+        // Cursor near bottom (37 rows above, 7 rows below): tall popup flips above.
+        assert!(matches!(
+            choose_popup_side(&Open::Below, 37, 7, 26),
+            Open::Above
+        ));
+        // Same cursor position, small popup (5 rows) fits below: stays below.
+        assert!(matches!(
+            choose_popup_side(&Open::Below, 37, 7, 5),
+            Open::Below
+        ));
+        // Cursor near top (5 rows above, 39 rows below): stays below.
+        assert!(matches!(
+            choose_popup_side(&Open::Below, 5, 39, 26),
+            Open::Below
+        ));
+        // Mid-screen tight viewport: picks whichever side has more space.
+        assert!(matches!(
+            choose_popup_side(&Open::Below, 12, 11, 26),
+            Open::Above
+        ));
+        assert!(matches!(
+            choose_popup_side(&Open::Below, 10, 11, 26),
+            Open::Below
+        ));
     }
 }

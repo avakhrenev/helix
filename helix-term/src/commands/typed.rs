@@ -2875,18 +2875,7 @@ pub(crate) fn diff_preview_hunk_impl(
     }
     drop(diff);
 
-    // Choose a fence longer than any backtick run in the diff body.
-    let mut max_ticks = 3usize;
-    let mut run = 0usize;
-    for b in body.bytes() {
-        if b == b'`' {
-            run += 1;
-            max_ticks = max_ticks.max(run);
-        } else {
-            run = 0;
-        }
-    }
-    let fence = "`".repeat(max_ticks + 1);
+    let fence = crate::commands::blame::backtick_fence_for(&body);
     let contents = format!("{fence}diff\n{body}{fence}");
 
     let callback = async move {
@@ -4903,7 +4892,7 @@ fn current_workspace(cx: &compositor::Context) -> std::path::PathBuf {
 
 /// Whether the currently focused document's workspace is trusted for git operations (gix
 /// `Trust::Full`).
-fn doc_trust_full(editor: &helix_view::Editor) -> bool {
+pub(crate) fn doc_trust_full(editor: &helix_view::Editor) -> bool {
     let (_, doc) = current_ref!(editor);
     editor
         .workspace_trust

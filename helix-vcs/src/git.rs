@@ -717,8 +717,15 @@ fn default_rewrites() -> Rewrites {
     }
 }
 
-fn extract_blame_commit(repo: &Repository, oid: ObjectId) -> Result<BlameCommit> {
-    let commit = repo.find_commit(oid)?;
+struct CommitHeader {
+    author: String,
+    author_email: String,
+    timestamp: i64,
+    date_short: String,
+    date_iso: String,
+}
+
+fn extract_commit_header(commit: &Commit) -> CommitHeader {
     let (author, author_email, time) = match commit.author() {
         Ok(sig) => {
             let t = sig.time().ok().or_else(|| commit.time().ok());
@@ -731,9 +738,25 @@ fn extract_blame_commit(repo: &Repository, oid: ObjectId) -> Result<BlameCommit>
         Err(_) => (String::new(), String::new(), commit.time().ok()),
     };
     let timestamp = time.map(|t| t.seconds).unwrap_or(0);
-    let date = time
+    let date_short = time
         .and_then(|t| t.format(gix::date::time::format::SHORT).ok())
         .unwrap_or_else(|| "0000-00-00".to_owned());
+    let date_iso = time
+        .and_then(|t| t.format(gix::date::time::format::ISO8601).ok())
+        .unwrap_or_else(|| "0000-00-00".to_owned());
+
+    CommitHeader {
+        author,
+        author_email,
+        timestamp,
+        date_short,
+        date_iso,
+    }
+}
+
+fn extract_blame_commit(repo: &Repository, oid: ObjectId) -> Result<BlameCommit> {
+    let commit = repo.find_commit(oid)?;
+    let header = extract_commit_header(&commit);
     let summary = commit
         .message()
         .map(|m| m.title.to_str_lossy().trim().to_owned())
@@ -743,10 +766,10 @@ fn extract_blame_commit(repo: &Repository, oid: ObjectId) -> Result<BlameCommit>
     Ok(BlameCommit {
         id: oid.to_string(),
         short_id: oid.to_hex_with_len(8).to_string(),
-        author,
-        author_email,
-        timestamp,
-        date,
+        author: header.author,
+        author_email: header.author_email,
+        timestamp: header.timestamp,
+        date: header.date_short,
         summary,
         parent_id,
     })
@@ -973,21 +996,7 @@ pub fn get_commit_details(
         .to_thread_local();
 
     let commit = resolve_commit(&repo, Some(commit_rev))?;
-    let (author, author_email, time) = match commit.author() {
-        Ok(sig) => {
-            let t = sig.time().ok().or_else(|| commit.time().ok());
-            (
-                sig.name.to_str_lossy().into_owned(),
-                sig.email.to_str_lossy().into_owned(),
-                t,
-            )
-        }
-        Err(_) => (String::new(), String::new(), commit.time().ok()),
-    };
-    let timestamp = time.map(|t| t.seconds).unwrap_or(0);
-    let date = time
-        .and_then(|t| t.format(gix::date::time::format::ISO8601).ok())
-        .unwrap_or_else(|| "0000-00-00".to_owned());
+    let header = extract_commit_header(&commit);
 
     let parents: Vec<String> = commit
         .parent_ids()
@@ -1138,10 +1147,10 @@ pub fn get_commit_details(
     Ok(CommitDetails {
         id: commit.id.to_string(),
         short_id: commit.id.to_hex_with_len(8).to_string(),
-        author,
-        author_email,
-        date,
-        timestamp,
+        author: header.author,
+        author_email: header.author_email,
+        date: header.date_iso,
+        timestamp: header.timestamp,
         parents,
         message,
         files,

@@ -457,13 +457,7 @@ pub mod completers {
             .and_then(std::path::Path::parent)
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(helix_stdx::env::current_working_dir);
-        let trust_full = editor
-            .workspace_trust
-            .query(
-                doc.workspace_root(),
-                helix_loader::workspace_trust::TrustQuery::Git,
-            )
-            .is_trusted();
+        let trust_full = crate::commands::typed::doc_trust_full(editor);
         editor.diff_providers.list_refs(&cwd, trust_full)
     }
 
