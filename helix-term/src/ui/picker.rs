@@ -47,6 +47,7 @@ use helix_core::{
 use helix_view::{
     editor::Action,
     graphics::{CursorKind, Margin, Modifier, Rect},
+    input::MouseEventKind,
     theme::Style,
     view::ViewPosition,
     Document, DocumentId, Editor,
@@ -250,6 +251,18 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
 
     /// Current height of the completions box
     completion_height: u16,
+    /// Current inner height of the preview panel (0 when preview is hidden)
+    preview_height: u16,
+    /// Most recently rendered preview area (for mouse wheel scrolling)
+    preview_area: Option<Rect>,
+    /// Identity of the last previewed item so preview scroll resets on selection change
+    last_preview_item: Option<usize>,
+    /// Current scrolled viewport offset of the document preview
+    preview_offset: Option<ViewPosition>,
+    /// Pending visual-line scroll delta to apply on next preview render
+    pending_preview_scroll: isize,
+    /// Scroll offset for directory previews
+    dir_preview_scroll: usize,
 
     cursor: u32,
     prompt: Prompt,
@@ -418,6 +431,12 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             callback_fn: Box::new(callback_fn),
             default_action: Action::Replace,
             completion_height: 0,
+            preview_height: 0,
+            preview_area: None,
+            last_preview_item: None,
+            preview_offset: None,
+            pending_preview_scroll: 0,
+            dir_preview_scroll: 0,
             widths,
             preview_cache: HashMap::new(),
             read_buffer: Vec::with_capacity(1024),
@@ -490,6 +509,32 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         self
     }
 
+    fn reset_preview_scroll(&mut self) {
+        self.preview_offset = None;
+        self.pending_preview_scroll = 0;
+        self.dir_preview_scroll = 0;
+    }
+
+    fn has_visible_preview(&self) -> bool {
+        self.show_preview && self.file_fn.is_some() && self.preview_height > 0
+    }
+
+    fn preview_half_page(&self) -> isize {
+        (self.preview_height / 2).max(1) as isize
+    }
+
+    pub fn scroll_preview_lines(&mut self, lines: isize) {
+        self.pending_preview_scroll = self.pending_preview_scroll.saturating_add(lines);
+    }
+
+    pub fn scroll_preview_half_page_down(&mut self) {
+        self.scroll_preview_lines(self.preview_half_page());
+    }
+
+    pub fn scroll_preview_half_page_up(&mut self) {
+        self.scroll_preview_lines(-self.preview_half_page());
+    }
+
     /// Move the cursor by a number of lines, either down (`Forward`) or up (`Backward`)
     pub fn move_by(&mut self, amount: u32, direction: Direction) {
         let len = self.matcher.snapshot().matched_item_count();
@@ -499,6 +544,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             return;
         }
 
+        let prev = self.cursor;
         match direction {
             Direction::Forward => {
                 self.cursor = self.cursor.saturating_add(amount) % len;
@@ -506,6 +552,9 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             Direction::Backward => {
                 self.cursor = self.cursor.saturating_add(len).saturating_sub(amount) % len;
             }
+        }
+        if self.cursor != prev {
+            self.reset_preview_scroll();
         }
     }
 
@@ -521,16 +570,23 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     /// Move the cursor to the first entry
     pub fn to_start(&mut self) {
-        self.cursor = 0;
+        if self.cursor != 0 {
+            self.cursor = 0;
+            self.reset_preview_scroll();
+        }
     }
 
     /// Move the cursor to the last entry
     pub fn to_end(&mut self) {
-        self.cursor = self
+        let next = self
             .matcher
             .snapshot()
             .matched_item_count()
             .saturating_sub(1);
+        if self.cursor != next {
+            self.cursor = next;
+            self.reset_preview_scroll();
+        }
     }
 
     pub fn selection(&self) -> Option<&T> {
@@ -575,6 +631,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
         // If the query has meaningfully changed, reset the cursor to the top of the results.
         self.cursor = 0;
+        self.reset_preview_scroll();
         // Have nucleo reparse each changed column.
         for (i, column) in self
             .columns
@@ -929,7 +986,25 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         // 1 column gap on either side
         let margin = Margin::horizontal(1);
         let inner = inner.inner(margin);
+        self.preview_height = inner.height;
+        self.preview_area = Some(area);
         BLOCK.render(area, surface);
+
+        let current_item = self
+            .matcher
+            .snapshot()
+            .get_matched_item(self.cursor)
+            .map(|item| std::ptr::from_ref(item.data) as usize);
+        if current_item != self.last_preview_item {
+            self.last_preview_item = current_item;
+            self.reset_preview_scroll();
+        }
+
+        let pending_scroll = self.pending_preview_scroll;
+        let saved_offset = self.preview_offset;
+        let dir_scroll = self.dir_preview_scroll;
+        let mut new_saved_offset = saved_offset;
+        let mut consumed_scroll = false;
 
         if let Some((preview, range)) = self.get_preview(cx.editor) {
             let doc = match preview.document() {
@@ -942,8 +1017,15 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 }
                 _ => {
                     if let Some(dir_content) = preview.dir_content() {
-                        for (i, (path, is_dir)) in
-                            dir_content.iter().take(inner.height as usize).enumerate()
+                        let max_scroll = dir_content.len().saturating_sub(inner.height as usize);
+                        let new_dir_scroll = dir_scroll
+                            .saturating_add_signed(pending_scroll)
+                            .min(max_scroll);
+                        for (i, (path, is_dir)) in dir_content
+                            .iter()
+                            .skip(new_dir_scroll)
+                            .take(inner.height as usize)
+                            .enumerate()
                         {
                             let style = if *is_dir { directory } else { text };
                             surface.set_stringn(
@@ -954,6 +1036,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                                 style,
                             );
                         }
+                        self.dir_preview_scroll = new_dir_scroll;
+                        self.pending_preview_scroll = 0;
                         return;
                     }
 
@@ -961,35 +1045,47 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                     let x = inner.x + inner.width.saturating_sub(alt_text.len() as u16) / 2;
                     let y = inner.y + inner.height / 2;
                     surface.set_stringn(x, y, alt_text, inner.width as usize, text);
+                    self.pending_preview_scroll = 0;
                     return;
                 }
             };
 
-            let mut offset = ViewPosition::default();
-            if let Some((start_line, end_line)) = range {
-                let height = end_line - start_line;
-                let text = doc.text().slice(..);
-                let start = text.line_to_char(start_line);
-                let middle = text.line_to_char(start_line + height / 2);
-                if height < inner.height as usize {
-                    let text_fmt = doc.text_format(inner.width, None);
-                    let annotations = TextAnnotations::default();
-                    (offset.anchor, offset.vertical_offset) = char_idx_at_visual_offset(
-                        text,
-                        middle,
-                        // align to middle
-                        -(inner.height as isize / 2),
-                        0,
-                        &text_fmt,
-                        &annotations,
-                    );
-                    if start < offset.anchor {
-                        offset.anchor = start;
-                        offset.vertical_offset = 0;
+            let mut offset = if let Some(saved) = saved_offset {
+                saved
+            } else {
+                let mut initial = ViewPosition::default();
+                if let Some((start_line, end_line)) = range {
+                    let height = end_line - start_line;
+                    let text = doc.text().slice(..);
+                    let start = text.line_to_char(start_line);
+                    let middle = text.line_to_char(start_line + height / 2);
+                    if height < inner.height as usize {
+                        let text_fmt = doc.text_format(inner.width, None);
+                        let annotations = TextAnnotations::default();
+                        (initial.anchor, initial.vertical_offset) = char_idx_at_visual_offset(
+                            text,
+                            middle,
+                            // align to middle
+                            -(inner.height as isize / 2),
+                            0,
+                            &text_fmt,
+                            &annotations,
+                        );
+                        if start < initial.anchor {
+                            initial.anchor = start;
+                            initial.vertical_offset = 0;
+                        }
+                    } else {
+                        initial.anchor = start;
                     }
-                } else {
-                    offset.anchor = start;
                 }
+                initial
+            };
+
+            if pending_scroll != 0 {
+                offset = scroll_preview_offset(doc, offset, pending_scroll, inner);
+                new_saved_offset = Some(offset);
+                consumed_scroll = true;
             }
 
             let loader = cx.editor.syn_loader.load();
@@ -1055,7 +1151,54 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 decorations,
             );
         }
+
+        self.preview_offset = new_saved_offset;
+        if consumed_scroll {
+            self.pending_preview_scroll = 0;
+        }
     }
+}
+
+fn scroll_preview_offset(
+    doc: &Document,
+    mut offset: ViewPosition,
+    delta_lines: isize,
+    inner: Rect,
+) -> ViewPosition {
+    let text = doc.text().slice(..);
+    if text.len_chars() == 0 || inner.height == 0 {
+        return ViewPosition::default();
+    }
+    let text_fmt = doc.text_format(inner.width, None);
+    let annotations = TextAnnotations::default();
+
+    let (new_anchor, new_vert) = char_idx_at_visual_offset(
+        text,
+        offset.anchor.min(text.len_chars()),
+        delta_lines,
+        offset.vertical_offset,
+        &text_fmt,
+        &annotations,
+    );
+
+    let last_char = text.len_chars().saturating_sub(1);
+    let (max_anchor, max_vert) = char_idx_at_visual_offset(
+        text,
+        last_char,
+        -(inner.height.saturating_sub(1) as isize),
+        0,
+        &text_fmt,
+        &annotations,
+    );
+
+    if (new_anchor, new_vert) > (max_anchor, max_vert) {
+        offset.anchor = max_anchor;
+        offset.vertical_offset = max_vert;
+    } else {
+        offset.anchor = new_anchor;
+        offset.vertical_offset = new_vert;
+    }
+    offset
 }
 
 impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
@@ -1093,19 +1236,35 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         self.render_picker(picker_area, surface, cx);
         if let Some(preview_area) = preview_area {
             self.render_preview(preview_area, surface, cx);
+        } else {
+            self.preview_height = 0;
+            self.preview_area = None;
         }
     }
 
     fn handle_event(&mut self, event: &Event, ctx: &mut Context) -> EventResult {
-        // TODO: keybinds for scrolling preview
-
         let key_event = match event {
             Event::Key(event) => *event,
             Event::Paste(..) => return self.prompt_handle_event(event, ctx),
             Event::Resize(..) => return EventResult::Consumed(None),
             // Picker is a modal and should consume mouse events so clicks don't fall
-            // through to the editor underneath
-            Event::Mouse(_) => return EventResult::Consumed(None),
+            // through to the editor underneath; scroll preview when wheeling over it.
+            Event::Mouse(mouse) => {
+                if let Some(preview_area) = self.preview_area {
+                    let in_preview = mouse.column >= preview_area.left()
+                        && mouse.column < preview_area.right()
+                        && mouse.row >= preview_area.top()
+                        && mouse.row < preview_area.bottom();
+                    if in_preview {
+                        match mouse.kind {
+                            MouseEventKind::ScrollDown => self.scroll_preview_lines(3),
+                            MouseEventKind::ScrollUp => self.scroll_preview_lines(-3),
+                            _ => {}
+                        }
+                    }
+                }
+                return EventResult::Consumed(None);
+            }
             _ => return EventResult::Ignored(None),
         };
 
@@ -1146,10 +1305,18 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                 self.move_by(1, Direction::Forward);
             }
             key!(PageDown) | ctrl!('d') => {
-                self.page_down();
+                if self.has_visible_preview() {
+                    self.scroll_preview_half_page_down();
+                } else {
+                    self.page_down();
+                }
             }
             key!(PageUp) | ctrl!('u') => {
-                self.page_up();
+                if self.has_visible_preview() {
+                    self.scroll_preview_half_page_up();
+                } else {
+                    self.page_up();
+                }
             }
             key!(Home) => {
                 self.to_start();
@@ -1236,8 +1403,11 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
     }
 
     fn required_size(&mut self, (width, height): (u16, u16)) -> Option<(u16, u16)> {
-        let (picker_area, _) = self.layout(Rect::new(0, 0, width, height));
+        let (picker_area, preview_area) = self.layout(Rect::new(0, 0, width, height));
         self.completion_height = picker_area.height.saturating_sub(4 + self.header_height());
+        self.preview_height = preview_area
+            .map(|area| Block::bordered().inner(area).height)
+            .unwrap_or(0);
         Some((width, height))
     }
 
@@ -1257,3 +1427,56 @@ impl<T: 'static + Send + Sync, D> Drop for Picker<T, D> {
 }
 
 type PickerCallback<T> = Box<dyn Fn(&mut Context, &T, Action) -> Option<compositor::Callback>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arc_swap::ArcSwap;
+    use helix_core::{syntax, Rope};
+    use helix_view::editor::Config as EditorConfig;
+
+    fn test_doc(lines: usize) -> Document {
+        let mut content = String::new();
+        for i in 0..lines {
+            content.push_str(&format!("line {i}\n"));
+        }
+        Document::from(
+            Rope::from_str(&content),
+            None,
+            Arc::new(ArcSwap::from_pointee(EditorConfig::default())),
+            Arc::new(ArcSwap::from_pointee(syntax::Loader::default())),
+        )
+    }
+
+    #[test]
+    fn scroll_preview_offset_scrolls_and_clamps_bounds() {
+        let doc = test_doc(100);
+        let inner = Rect::new(0, 0, 40, 20);
+
+        // Scroll down 10 lines from top.
+        let pos = scroll_preview_offset(&doc, ViewPosition::default(), 10, inner);
+        assert_eq!(doc.text().char_to_line(pos.anchor), 10);
+
+        // Scroll up 4 lines.
+        let pos = scroll_preview_offset(&doc, pos, -4, inner);
+        assert_eq!(doc.text().char_to_line(pos.anchor), 6);
+
+        // Scroll past top clamps cleanly to line 0.
+        let pos = scroll_preview_offset(&doc, pos, -50, inner);
+        assert_eq!(pos.anchor, 0);
+        assert_eq!(pos.vertical_offset, 0);
+
+        // Scroll way past bottom clamps so the last screenful stays visible.
+        let pos = scroll_preview_offset(&doc, pos, 500, inner);
+        let top_line = doc.text().char_to_line(pos.anchor);
+        assert!(
+            (80..=82).contains(&top_line),
+            "expected clamped top line near 80..=82, got {top_line}"
+        );
+
+        // Short document that fits inside preview stays pinned at 0.
+        let short = test_doc(5);
+        let pos = scroll_preview_offset(&short, ViewPosition::default(), 10, inner);
+        assert_eq!(pos.anchor, 0);
+    }
+}
