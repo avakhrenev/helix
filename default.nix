@@ -112,6 +112,11 @@ let
   # Regenerate Cargo.nix with crate2nix generate after changing the Cargo graph.
   cargoGraph = import ./Cargo.nix {
     inherit pkgs;
+    # Keep crate overrides explicit (tokio_unstable is set in crateOverrides, and
+    # `.cargo/config.toml`'s `-crt-static` should not override Nix cross/musl targets).
+    crate2nixConfig = {
+      dotCargoConfig = false;
+    };
     buildRustCrateForPkgs =
       cratePkgs:
       if rustToolchain != null then

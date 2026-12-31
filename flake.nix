@@ -82,7 +82,7 @@
                 rust-bin.nightly.latest.rust-analyzer
                 mdbook
               ]
-              ++ (lib.optional (stdenv.isx86_64 && stdenv.hostPlatform.isLinux) cargo-tarpaulin)
+              ++ (lib.optional (stdenv.hostPlatform.isx86_64 && stdenv.hostPlatform.isLinux) cargo-tarpaulin)
               ++ (lib.optional stdenv.hostPlatform.isLinux lldb);
             shellHook = ''
               export PATH="${cargoWrapper}/bin:$PATH"
